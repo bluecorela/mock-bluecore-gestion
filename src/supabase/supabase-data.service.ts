@@ -17,6 +17,7 @@ import { CreatePerformanceEvaluationDto } from '../performance/dto/performance-e
 import { CreateOtoEvaluationDto } from '../oto/dto/create-oto-evaluation.dto';
 import { ForbiddenException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
+import type { CreateTeamDto } from '../teams/dto/create-team.dto';
 import { TeamDirectoryRepository } from './repositories/team-directory.repository';
 import { NavigationRepository } from './repositories/navigation.repository';
 import type { HISTORICAL_ROLE_CODES } from '../auth/auth.constants';
@@ -175,8 +176,8 @@ export class SupabaseDataService {
     return this.teamDirectory.findTeamByName(name);
   }
 
-  createTeam(name: string): Promise<{ id: string; name: string }> {
-    return this.teamDirectory.createTeam(name);
+  createTeam(input: CreateTeamDto): Promise<{ id: string; name: string }> {
+    return this.teamDirectory.createTeam(input);
   }
 
   async getPersonnel(): Promise<Personnel[]> {

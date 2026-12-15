@@ -24,6 +24,7 @@ import { AuthGuard } from '../../auth/auth.guard';
 import { AdminGuard } from '../../auth/admin.guard';
 import { CreateClientDto, UpdateClientDto } from '../dto/client.dto';
 import { CreateProjectDto, UpdateProjectDto } from '../dto/project.dto';
+import { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
   CreateTeamProjectMembershipDto,
   EndTeamProjectMembershipDto,
@@ -37,6 +38,16 @@ import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interfac
 @ApiBearerAuth()
 export class OrganizationController {
   constructor(private readonly service: OrganizationService) {}
+
+  @Get('projects/overview')
+  @UseGuards(AuthGuard, AdminGuard)
+  @ApiOperation({
+    summary: 'Listar clientes, proyectos abiertos y equipos vinculados',
+  })
+  @ApiOkResponse({ type: [ClientProjectsOverviewDto] })
+  findProjectsOverview() {
+    return this.service.findProjectsOverview();
+  }
 
   @Get('clients')
   @ApiOperation({ summary: 'List active clients from the normalized schema' })

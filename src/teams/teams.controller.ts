@@ -7,6 +7,8 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  HttpCode,
+  HttpStatus,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -18,7 +20,7 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CreateTeamDto } from './dto/create-team.dto';
+import { CreateTeamDto, TeamSummaryDto } from './dto/create-team.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
 import { RolesGuard } from '../auth/roles.guard';
@@ -35,24 +37,31 @@ export class TeamsController {
   constructor(private readonly teamsService: TeamsService) {}
 
   @Post()
+  @HttpCode(HttpStatus.CREATED)
   @UseGuards(AuthGuard, AdminGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Crear un nuevo equipo' })
-  @ApiResponse({ status: 201, description: 'Equipo creado exitosamente' })
+  @ApiOperation({ summary: 'Crear un equipo con su proyecto principal' })
+  @ApiResponse({ status: 201, type: TeamSummaryDto })
   @ApiResponse({ status: 400, description: 'Datos inválidos' })
   @ApiResponse({
     status: 409,
-    description: 'Ya existe un equipo con ese nombre',
+    description:
+      'Nombre duplicado o reservado, cliente inactivo o código en conflicto',
   })
   async create(@Body() createTeamDto: CreateTeamDto) {
     try {
       return await this.teamsService.create(createTeamDto);
     } catch (error: unknown) {
-      if (
-        error instanceof Error &&
-        error.message === 'Ya existe un equipo con ese nombre'
-      ) {
-        throw new ConflictException(error.message);
+      if (typeof error === 'object' && error !== null && 'code' in error) {
+        if (error.code === '23505') {
+          throw new ConflictException('Ya existe un registro con ese código');
+        }
+        if ('message' in error && typeof error.message === 'string') {
+          if (error.code === 'PT409')
+            throw new ConflictException(error.message);
+          if (error.code === 'PT400')
+            throw new BadRequestException(error.message);
+        }
       }
       throw error;
     }

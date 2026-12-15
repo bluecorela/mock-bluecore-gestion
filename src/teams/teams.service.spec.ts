@@ -22,6 +22,7 @@ describe('TeamsService', () => {
     getSprint: jest.fn(),
     getTeams: jest.fn(),
     getMembersBySprint: jest.fn(),
+    createTeam: jest.fn(),
   } as unknown as SupabaseDataService;
   const sprintsService = {
     today: jest.fn().mockReturnValue('2026-11-11'),
@@ -36,6 +37,19 @@ describe('TeamsService', () => {
   );
 
   beforeEach(() => jest.clearAllMocks());
+
+  it('envía el equipo, proyecto y cliente al mismo flujo de creación', async () => {
+    const input = {
+      name: 'Equipo',
+      projectName: 'Proyecto',
+      clientName: 'Cliente',
+    };
+    const result = { id: 'equipo', name: 'Equipo' };
+    jest.mocked(dataService.createTeam).mockResolvedValueOnce(result);
+
+    await expect(service.create(input)).resolves.toEqual(result);
+    expect(dataService.createTeam).toHaveBeenCalledWith(input);
+  });
 
   describe('getDashboardData operational status', () => {
     beforeEach(() => {

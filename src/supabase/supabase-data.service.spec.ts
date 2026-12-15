@@ -5,6 +5,39 @@ import { SupabaseClient } from './supabase.client';
 import { TeamDirectoryRepository } from './repositories/team-directory.repository';
 import { NavigationRepository } from './repositories/navigation.repository';
 
+describe('SupabaseDataService: alta de equipo', () => {
+  it('usa la RPC de alta y conserva el código como id público', async () => {
+    const rpc = jest.fn().mockResolvedValue({
+      data: { teamId: 'uuid-equipo', code: 'equipo-2', name: 'Equipo' },
+      error: null,
+    });
+    const module = await Test.createTestingModule({
+      providers: [
+        SupabaseDataService,
+        TeamDirectoryRepository,
+        { provide: OrganizationRepository, useValue: {} },
+        { provide: NavigationRepository, useValue: {} },
+        { provide: SupabaseClient, useValue: { getV2Client: () => ({ rpc }) } },
+      ],
+    }).compile();
+
+    await expect(
+      module.get(SupabaseDataService).createTeam({
+        name: 'Equipo',
+        projectName: 'Proyecto',
+        clientName: 'Cliente',
+      }),
+    ).resolves.toEqual({ id: 'equipo-2', name: 'Equipo' });
+    expect(rpc).toHaveBeenCalledWith('create_team_with_project', {
+      p_name: 'Equipo',
+      p_project_id: null,
+      p_project_name: 'Proyecto',
+      p_client_id: null,
+      p_client_name: 'Cliente',
+    });
+  });
+});
+
 describe('SupabaseDataService: escritura de roles', () => {
   let service: SupabaseDataService;
   const rpc = jest.fn();

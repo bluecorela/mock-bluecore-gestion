@@ -291,7 +291,7 @@ export class TeamsService {
   }
 
   async create(createTeamDto: CreateTeamDto) {
-    return this.supabaseDataService.createTeam(createTeamDto.name);
+    return this.supabaseDataService.createTeam(createTeamDto);
   }
 
   async getSprintEvaluationStatus(teamId: string, sprintId?: string) {

@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseClient } from '../../supabase/supabase.client';
+import { Test } from '@nestjs/testing';
+import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import { ReplaceTeamLeaderDto } from '../dto/team-leader.dto';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { OrganizationRepository } from '../repositories/organization.repository';
@@ -14,6 +16,38 @@ import type {
   Client,
   TeamOrganization,
 } from '../interfaces/organization.interface';
+
+describe('OrganizationService: catálogo de proyectos', () => {
+  it('devuelve el catálogo del repositorio sin modificarlo', async () => {
+    const overview: ClientProjectsOverviewDto[] = [
+      {
+        clientId: 'a',
+        clientName: 'Alfa',
+        clientCode: 'alfa',
+        clientStatus: 'inactive',
+        projects: [],
+      },
+    ];
+    const repository = {
+      findProjectsOverview: jest.fn().mockResolvedValue(overview),
+    };
+    const module = await Test.createTestingModule({
+      providers: [
+        OrganizationService,
+        { provide: OrganizationRepository, useValue: repository },
+      ],
+    }).compile();
+
+    try {
+      await expect(
+        module.get(OrganizationService).findProjectsOverview(),
+      ).resolves.toBe(overview);
+      expect(repository.findProjectsOverview).toHaveBeenCalledTimes(1);
+    } finally {
+      await module.close();
+    }
+  });
+});
 
 describe('OrganizationService', () => {
   const authenticatedUser: AuthenticatedUser = {

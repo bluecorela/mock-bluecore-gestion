@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { SupabaseClient } from '../../supabase/supabase.client';
+import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
   TeamLeaders,
   LeaderCandidates,
@@ -87,6 +88,15 @@ export class OrganizationRepository {
     const { data, error } = await query;
     if (error) this.throwDatabaseError('projects', error);
     return (data ?? []).map((row) => this.mapProject(row));
+  }
+
+  async findProjectsOverview(): Promise<ClientProjectsOverviewDto[]> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('get_projects_overview');
+
+    if (error) this.throwDatabaseError('projects overview', error);
+    return (data ?? []) as ClientProjectsOverviewDto[];
   }
 
   async findClientById(clientId: string): Promise<Client | null> {

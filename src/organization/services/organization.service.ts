@@ -51,6 +51,10 @@ export class OrganizationService {
     return this.repository.findProjects(clientId);
   }
 
+  findProjectsOverview() {
+    return this.repository.findProjectsOverview();
+  }
+
   async createProject(input: CreateProjectDto) {
     await this.assertClientExists(input.clientId);
     this.validateProjectDates(input);
