@@ -184,6 +184,14 @@ export class SprintItemsService {
     itemId: string,
     kind: ItemKind,
   ) {
+    if (kind === 'initiatives') {
+      const masterCancelled = await this.repository.deleteInitiative(
+        teamId,
+        sprintId,
+        itemId,
+      );
+      return { masterCancelled };
+    }
     await this.requireWritableSprint(teamId, sprintId);
     if (!(await this.repository.remove(tables[kind], sprintId, itemId)))
       throw new NotFoundException('Registro del sprint no encontrado');

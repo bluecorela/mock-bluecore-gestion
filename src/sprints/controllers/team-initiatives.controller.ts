@@ -2,13 +2,23 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiConflictResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AuthGuard } from '../../auth/auth.guard';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
@@ -66,5 +76,23 @@ export class TeamInitiativesController {
       'SCRUM_MASTER',
     ]);
     return this.service.updateTeamInitiative(teamId, initiativeId, input);
+  }
+
+  @Post(':initiativeId/cancel')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Cancelar una iniciativa del equipo' })
+  @ApiNoContentResponse({ description: 'Iniciativa cancelada' })
+  @ApiNotFoundResponse({ description: 'Iniciativa del equipo no encontrada' })
+  @ApiConflictResponse({ description: 'La iniciativa ya está completada' })
+  async cancel(
+    @Param('teamId', new ParseUUIDPipe()) teamId: string,
+    @Param('initiativeId', new ParseUUIDPipe()) initiativeId: string,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<void> {
+    await this.organizationService.assertTeamLeader(teamId, user, [
+      'ARCHITECT',
+      'SCRUM_MASTER',
+    ]);
+    await this.service.cancelTeamInitiative(teamId, initiativeId);
   }
 }

@@ -57,6 +57,7 @@ describe('SprintsService initialContext', () => {
     startTransactional: jest.fn(),
     createWithStories: jest.fn(),
     updateTeamInitiative: jest.fn(),
+    cancelTeamInitiative: jest.fn(),
   };
   const itemsRepository = {
     countBySprint: jest.fn(),
@@ -509,6 +510,29 @@ describe('SprintsService initialContext', () => {
         progress_percentage: 45,
         planned_end_date: '2026-12-31',
       },
+    );
+  });
+
+  it('devuelve el código 404 de iniciativa de equipo si no hay fila', async () => {
+    repository.updateTeamInitiative.mockResolvedValue(null);
+    await expect(
+      service.updateTeamInitiative('team-id', 'initiative-id', {
+        plannedEndDate: '2026-12-31',
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      response: { code: 'TEAM_INITIATIVE_NOT_FOUND' },
+    });
+  });
+
+  it('delega la cancelación al repositorio y responde sin cuerpo', async () => {
+    repository.cancelTeamInitiative.mockResolvedValue(undefined);
+    await expect(
+      service.cancelTeamInitiative('team-id', 'initiative-id'),
+    ).resolves.toBeUndefined();
+    expect(repository.cancelTeamInitiative).toHaveBeenCalledWith(
+      'team-id',
+      'initiative-id',
     );
   });
 

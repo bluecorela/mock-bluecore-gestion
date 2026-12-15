@@ -9,6 +9,8 @@ describe('SprintItemsService', () => {
     findAll: jest.fn(),
     createInitiative: jest.fn(),
     updateInitiative: jest.fn(),
+    deleteInitiative: jest.fn(),
+    remove: jest.fn(),
   };
   const sprintsRepository = {
     findById: jest.fn(),
@@ -80,6 +82,44 @@ describe('SprintItemsService', () => {
       { name: 'Nombre actualizado' },
     );
     expect(itemsRepository.update.mock.calls[0][3]).not.toHaveProperty('code');
+  });
+
+  it.each([true, false])(
+    'borra por RPC y devuelve masterCancelled=%s',
+    async (masterCancelled) => {
+      itemsRepository.deleteInitiative.mockResolvedValue(masterCancelled);
+      await expect(
+        service.remove('team-id', 'sprint-id', 'item-id', 'initiatives'),
+      ).resolves.toEqual({ masterCancelled });
+      expect(itemsRepository.deleteInitiative).toHaveBeenCalledWith(
+        'team-id',
+        'sprint-id',
+        'item-id',
+      );
+      expect(sprintsRepository.findById).not.toHaveBeenCalled();
+      expect(itemsRepository.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['stories', 'sprint_user_stories'],
+    ['bugs', 'sprint_bugs'],
+    ['risks', 'sprint_risks'],
+  ] as const)('mantiene el DELETE de %s sin cuerpo', async (kind, table) => {
+    itemsRepository.remove.mockResolvedValue(true);
+    await expect(
+      service.remove('team-id', 'sprint-id', 'item-id', kind),
+    ).resolves.toBeUndefined();
+    expect(sprintsRepository.findById).toHaveBeenCalledWith(
+      'team-id',
+      'sprint-id',
+    );
+    expect(itemsRepository.remove).toHaveBeenCalledWith(
+      table,
+      'sprint-id',
+      'item-id',
+    );
+    expect(itemsRepository.deleteInitiative).not.toHaveBeenCalled();
   });
 
   it('clears resolved_at when reopening a bug', async () => {

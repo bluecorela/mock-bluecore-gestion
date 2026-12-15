@@ -15,6 +15,14 @@ export const sprintErrorCodes = {
     status: 404,
     message: 'Iniciativa del sprint no encontrada',
   },
+  TEAM_INITIATIVE_NOT_FOUND: {
+    status: 404,
+    message: 'Iniciativa del equipo no encontrada',
+  },
+  INITIATIVE_ALREADY_COMPLETED: {
+    status: 409,
+    message: 'La iniciativa ya está completada',
+  },
   SPRINT_COMPLETED: {
     status: 400,
     message: 'No se puede modificar un sprint completado',

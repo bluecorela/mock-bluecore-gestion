@@ -1,11 +1,7 @@
 import { sprintErrorException } from '../sprint-error-codes';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { StoryLoadService } from '../load/story-load.service';
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { OrganizationService } from '../../organization/services/organization.service';
 import {
   CreateSprintDto,
@@ -83,8 +79,12 @@ export class SprintsService {
       initiativeId,
       this.toInitiativeDatabase(input),
     );
-    if (!row) throw new NotFoundException('Initiative not found');
+    if (!row) throw sprintErrorException('TEAM_INITIATIVE_NOT_FOUND');
     return row;
+  }
+
+  cancelTeamInitiative(teamId: string, initiativeId: string): Promise<void> {
+    return this.repository.cancelTeamInitiative(teamId, initiativeId);
   }
 
   /**

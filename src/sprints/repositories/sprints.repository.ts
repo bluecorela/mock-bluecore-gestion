@@ -119,6 +119,19 @@ export class SprintsRepository {
     return data ? mapTeamInitiative(data) : null;
   }
 
+  async cancelTeamInitiative(
+    teamId: string,
+    initiativeId: string,
+  ): Promise<void> {
+    const { error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('cancel_team_initiative', {
+        p_team_id: teamId,
+        p_initiative_id: initiativeId,
+      });
+    if (error) this.fail('iniciativa del equipo', error);
+  }
+
   async findDashboard(teamId: string, sprintId: string) {
     const resolvedTeamId = await this.resolveTeamId(teamId);
     if (!resolvedTeamId) return null;

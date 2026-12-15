@@ -136,6 +136,22 @@ export class SprintItemsRepository {
     return count === 1;
   }
 
+  async deleteInitiative(
+    teamId: string,
+    sprintId: string,
+    itemId: string,
+  ): Promise<boolean> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('delete_sprint_initiative', {
+        p_team_id: teamId,
+        p_sprint_id: sprintId,
+        p_item_id: itemId,
+      });
+    if (error) this.fail('iniciativa del sprint', error);
+    return data as boolean;
+  }
+
   async moveStory(
     teamId: string,
     sourceSprintId: string,

@@ -51,6 +51,35 @@ describe('SprintItemsService con errores de escritura del repositorio', () => {
       response: { statusCode: 404, code: 'STORY_NOT_FOUND' },
     });
   });
+
+  it.each([true, false])(
+    'envía el DELETE a la RPC y devuelve masterCancelled=%s',
+    async (masterCancelled) => {
+      rpc.mockResolvedValue({ data: masterCancelled, error: null });
+      await expect(
+        service.remove('team', 'sprint', 'item', 'initiatives'),
+      ).resolves.toEqual({ masterCancelled });
+      expect(rpc).toHaveBeenCalledWith('delete_sprint_initiative', {
+        p_team_id: 'team',
+        p_sprint_id: 'sprint',
+        p_item_id: 'item',
+      });
+      expect(from).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['INITIATIVE_NOT_FOUND', 404],
+    ['SPRINT_NOT_WRITABLE', 400],
+  ])('traduce %s al eliminar una iniciativa', async (code, status) => {
+    rpc.mockResolvedValue({ error: { code: 'P0001', details: code } });
+    await expect(
+      service.remove('team', 'sprint', 'item', 'initiatives'),
+    ).rejects.toMatchObject({
+      status,
+      response: { code },
+    });
+  });
   it('devuelve 400 y el mensaje si el sprint se cierra después de requireWritableSprint', async () => {
     rpc.mockResolvedValue({ data: 'HU-1', error: null });
     from.mockReturnValue({ insert });

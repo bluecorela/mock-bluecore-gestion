@@ -3,13 +3,20 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOkResponse,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
 import { AuthGuard } from '../../auth/auth.guard';
 import { CurrentUser } from '../../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
@@ -205,6 +212,15 @@ export class SprintItemsController {
   }
 
   @Delete('initiatives/:itemId')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Quitar una iniciativa del sprint' })
+  @ApiOkResponse({
+    schema: {
+      type: 'object',
+      properties: { masterCancelled: { type: 'boolean' } },
+      required: ['masterCancelled'],
+    },
+  })
   @UseGuards(RolesGuard)
   @Roles('Admin', 'Scrum Master', 'Arquitecto')
   deleteInitiative(
@@ -296,6 +312,6 @@ export class SprintItemsController {
       'ARCHITECT',
       'SCRUM_MASTER',
     ]);
-    await this.service.remove(teamId, sprintId, itemId, kind);
+    return this.service.remove(teamId, sprintId, itemId, kind);
   }
 }

@@ -8,7 +8,7 @@ import { Test } from '@nestjs/testing';
 import { SupabaseClient } from '../../supabase/supabase.client';
 import { SprintsRepository } from './sprints.repository';
 
-describe('SprintsRepository.startTransactional', () => {
+describe('SprintsRepository RPC', () => {
   const rpc = jest.fn();
   let repository: SprintsRepository;
 
@@ -21,6 +21,49 @@ describe('SprintsRepository.startTransactional', () => {
       ],
     }).compile();
     repository = module.get(SprintsRepository);
+  });
+
+  it('cancela la iniciativa mediante RPC', async () => {
+    rpc.mockResolvedValue({ error: null });
+    await expect(
+      repository.cancelTeamInitiative('team', 'initiative'),
+    ).resolves.toBeUndefined();
+    expect(rpc).toHaveBeenCalledWith('cancel_team_initiative', {
+      p_team_id: 'team',
+      p_initiative_id: 'initiative',
+    });
+  });
+
+  it.each([
+    ['TEAM_INITIATIVE_NOT_FOUND', 404],
+    ['INITIATIVE_ALREADY_COMPLETED', 409],
+  ])('traduce %s al cancelar', async (code, status) => {
+    rpc.mockResolvedValue({ error: { code: 'P0001', details: code } });
+    await expect(
+      repository.cancelTeamInitiative('team', 'initiative'),
+    ).rejects.toMatchObject({
+      status,
+      response: { code },
+    });
+  });
+
+  it('traduce TEAM_INITIATIVE_NOT_FOUND al actualizar', async () => {
+    rpc.mockResolvedValue({
+      error: { code: 'P0001', details: 'TEAM_INITIATIVE_NOT_FOUND' },
+    });
+    await expect(
+      repository.updateTeamInitiative('team', 'initiative', {
+        progress_percentage: 100,
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      response: { code: 'TEAM_INITIATIVE_NOT_FOUND' },
+    });
+    expect(rpc).toHaveBeenCalledWith('update_team_initiative', {
+      p_team_id: 'team',
+      p_initiative_id: 'initiative',
+      p_payload: { progress_percentage: 100 },
+    });
   });
 
   it('prioriza details conocido sobre el texto SQL', async () => {
