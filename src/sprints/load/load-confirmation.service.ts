@@ -22,6 +22,7 @@ type LoadInput = {
   employeeId: string;
   target: string;
   content: unknown;
+  displayNumber?: number;
 };
 
 const invalidMessage =
@@ -66,6 +67,7 @@ export class LoadConfirmationService {
         sub: input.employeeId,
         target: input.target,
         hash,
+        displayNumber: input.displayNumber,
         exp,
       }),
     ).toString('base64url');
@@ -75,7 +77,11 @@ export class LoadConfirmationService {
     };
   }
 
-  verify(token: string, expected: LoadInput): { confirmationId: string } {
+  verify(
+    token: string,
+    expected: LoadInput,
+    withDisplayNumber?: (displayNumber: number) => unknown,
+  ): { confirmationId: string; displayNumber?: number } {
     try {
       if (typeof token !== 'string') throw new Error();
       const parts = token.split('.');
@@ -118,11 +124,23 @@ export class LoadConfirmationService {
         p.op !== expected.operation ||
         p.sub !== expected.employeeId ||
         p.target !== expected.target ||
-        p.hash !== this.hash(expected.content)
+        (p.displayNumber !== undefined &&
+          (typeof p.displayNumber !== 'number' ||
+            !Number.isInteger(p.displayNumber) ||
+            p.displayNumber < 1))
       ) {
         throw new Error();
       }
-      return { confirmationId: p.id };
+      const displayNumber = p.displayNumber;
+      const content =
+        withDisplayNumber && displayNumber !== undefined
+          ? withDisplayNumber(displayNumber)
+          : expected.content;
+      if (p.hash !== this.hash(content)) throw new Error();
+      return {
+        confirmationId: p.id,
+        ...(displayNumber !== undefined && { displayNumber }),
+      };
     } catch {
       throw new BadRequestException(invalidMessage);
     }

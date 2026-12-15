@@ -38,6 +38,7 @@ export type OperationalSprintStatus =
 export interface Sprint {
   id: string;
   code: string;
+  sprint_number: number;
   team_id: string;
   start_date: string | null;
   end_date: string | null;

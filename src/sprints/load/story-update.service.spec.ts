@@ -103,14 +103,14 @@ describe('StoryUpdateService', () => {
   );
   it('rejects duplicates with sorted names', async () => {
     const other = story();
-    other.sprints.name = 'Sprint-4';
+    other.sprints.name = 'Sprint-10';
     repo.findOpenStoriesByCode.mockResolvedValue([other, story()]);
     await expect(
       service.previewByCode('HU-7', user, { name: 'Nueva' }),
     ).rejects.toMatchObject({
       status: 409,
       message:
-        'El código HU-7 aparece en varios sprints (Sprint-3, Sprint-4); corrígelo antes de actualizar',
+        'El código HU-7 aparece en varios sprints (Sprint-3, Sprint-10); corrígelo antes de actualizar',
     });
   });
   it.each(['completed', 'cancelled'])(
@@ -201,14 +201,14 @@ describe('StoryUpdateService', () => {
         service[method]('HU-7', user, { name: 'Nueva' }),
       ).rejects.toMatchObject({ status: 404 });
       const other = story();
-      other.sprints.name = 'Sprint-4';
+      other.sprints.name = 'Sprint-10';
       repo.findOpenStoriesByCode.mockResolvedValue([other, story()]);
       await expect(
         service[method]('HU-7', user, { name: 'Nueva' }),
       ).rejects.toMatchObject({
         status: 409,
         message:
-          'El código HU-7 aparece en varios sprints (Sprint-3, Sprint-4); corrígelo antes de actualizar',
+          'El código HU-7 aparece en varios sprints (Sprint-3, Sprint-10); corrígelo antes de actualizar',
       });
       expect(repo.updateStoryById).not.toHaveBeenCalled();
     },

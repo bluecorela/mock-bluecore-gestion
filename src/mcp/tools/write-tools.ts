@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { InternalApi } from '../internal-api';
+import { MAX_SPRINT_DISPLAY_NUMBER } from '../../sprints/sprint-number';
+import { ApiError, type InternalApi } from '../internal-api';
 import { aHistoriaApi, ESTADOS_INVERSOS } from '../labels';
+import { resolveSprintId, sprintReference } from './sprint-reference';
 import { PreviewCache, previewKey } from '../preview-cache';
 
 export const CONFIRMATION_INSTRUCTIONS =
@@ -26,17 +29,34 @@ const confirmar = z.boolean().default(false);
 export const writeSchemas = {
   cargar_historias: z.object({
     equipo_id: z.guid(),
-    sprint_id: z.guid(),
+    sprint_id: sprintReference,
     historias: stories,
     confirmar,
   }),
   crear_sprint: z.object({
     equipo_id: z.guid(),
     proyecto_id: z.guid(),
+    numero: z
+      .union([
+        z.number().int().min(1).max(MAX_SPRINT_DISPLAY_NUMBER),
+        z
+          .string()
+          .trim()
+          .regex(/^[0-9]+$/)
+          .refine((value) => {
+            const number = Number(value);
+            return number >= 1 && number <= MAX_SPRINT_DISPLAY_NUMBER;
+          }),
+      ])
+      .optional(),
     fecha_inicio: z.iso.date(),
     fecha_fin: z.iso.date(),
     objetivo: z.string().optional(),
     historias: stories.optional(),
+    preview_id: z
+      .uuid()
+      .optional()
+      .describe('Identificador de la vista previa, obligatorio al confirmar'),
     confirmar,
   }),
   actualizar_historia: z.object({
@@ -49,10 +69,11 @@ export const writeSchemas = {
 };
 export const writeDescriptions = {
   cargar_historias:
-    CONFIRMATION_INSTRUCTIONS + ' Carga historias en un sprint existente.',
+    CONFIRMATION_INSTRUCTIONS +
+    ' Carga historias en un sprint existente por UUID, Sprint-N o N.',
   crear_sprint:
     CONFIRMATION_INSTRUCTIONS +
-    ' Crea un sprint con historias opcionales. Si el sprint ya existe, no lo crees: usa listar_sprints y cargar_historias.',
+    ' Crea un sprint con número e historias opcionales. Al confirmar, envía el preview_id de la vista previa mostrada. Si el sprint ya existe, no lo crees: usa listar_sprints y cargar_historias.',
   actualizar_historia:
     CONFIRMATION_INSTRUCTIONS + ' Actualiza una historia por su código.',
 };
@@ -65,6 +86,8 @@ interface Preview {
   confirmationToken: string | null;
   expiresAt: string | null;
   sprint?: {
+    name: string;
+    displayNumber: number;
     projectId: string;
     startDate: string;
     endDate: string;
@@ -113,7 +136,7 @@ function summary(p: Preview): string {
   if (p.sprint) {
     const s = p.sprint;
     lines.push(
-      'Sprint: proyecto ' + s.projectId,
+      'Sprint: ' + s.name + ' (proyecto ' + s.projectId + ')',
       'Fechas: ' + s.startDate + ' → ' + s.endDate,
       'Objetivo: ' + (s.objective ?? '—'),
       'Arquitecto: ' + s.architect.name + ' (' + s.architect.id + ')',
@@ -160,6 +183,23 @@ function summary(p: Preview): string {
   return lines.join('\n');
 }
 
+type WriteResult = {
+  isError?: boolean;
+  content: { type: 'text'; text: string }[];
+  structuredContent?: { code: string };
+};
+
+function writeError(error: unknown): WriteResult {
+  if (!(error instanceof Error)) throw error;
+  return {
+    isError: true,
+    content: [{ type: 'text' as const, text: error.message }],
+    ...(error instanceof ApiError && error.code && {
+      structuredContent: { code: error.code },
+    }),
+  };
+}
+
 export function createWriteTools(
   api: InternalApi,
   cache: PreviewCache,
@@ -174,6 +214,7 @@ export function createWriteTools(
     confirmar,
     method,
     unsigned,
+    previewId,
   }: {
     operation: string;
     target: string;
@@ -183,18 +224,36 @@ export function createWriteTools(
     confirmar: boolean;
     method: 'POST' | 'PATCH';
     unsigned: boolean;
-  }) {
+    previewId?: string;
+  }): Promise<WriteResult> {
     try {
-      const key = previewKey(userId, operation, target, content);
+      const createsSprint = operation === 'crear_sprint';
+      if (createsSprint && confirmar && !previewId) {
+        throw new Error(
+          'Indica el preview_id de la vista previa que vas a confirmar',
+        );
+      }
+      const id = createsSprint
+        ? (confirmar ? previewId : randomUUID())
+        : undefined;
+      const key = previewKey(
+        userId,
+        operation,
+        target,
+        id ? { id, content } : content,
+      );
       if (confirmar) {
-        const token = cache.take(key);
-        if (token === null)
+        const entry = cache.takeEntry(key);
+        if (entry === null)
           throw new Error(
             'Primero genera la vista previa (confirmar=false) con estos mismos datos',
           );
         const payload = {
           ...body,
-          ...(unsigned ? {} : { confirmationToken: token }),
+          ...(entry.displayNumber !== undefined && {
+            displayNumber: entry.displayNumber,
+          }),
+          ...(unsigned ? {} : { confirmationToken: entry.token }),
         };
         const response =
           method === 'PATCH'
@@ -206,13 +265,16 @@ export function createWriteTools(
           ],
         };
       }
-      // Una nueva vista previa invalida cualquier autorización anterior de estos datos.
-      cache.take(key);
+      if (!id) cache.take(key);
       const preview = await api.post<Preview>(path + '/preview', body);
+      const displayNumber = preview.sprint?.displayNumber;
       let ending =
         'No se guardó confirmación: la vista previa no incluye un token válido.';
       if (preview.errors.length)
         ending = 'No se guardó confirmación porque hay errores.';
+      else if (createsSprint && displayNumber === undefined)
+        ending =
+          'No se guardó confirmación porque la vista previa no incluye el número de sprint.';
       else if (unsigned || (preview.confirmationToken && preview.expiresAt)) {
         cache.remember(
           key,
@@ -220,9 +282,11 @@ export function createWriteTools(
           unsigned
             ? new Date(Date.now() + 600000).toISOString()
             : preview.expiresAt!,
+          displayNumber,
         );
         ending =
           'Se espera la confirmación del usuario ("sí") para aplicar esta vista previa.';
+        if (id) ending += '\npreview_id: ' + id;
       }
       return {
         content: [
@@ -230,46 +294,47 @@ export function createWriteTools(
         ],
       };
     } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      return {
-        isError: true,
-        content: [{ type: 'text' as const, text: error.message }],
-      };
+      return writeError(error);
     }
   }
   return {
-    cargar_historias: ({
+    cargar_historias: async ({
       equipo_id,
       sprint_id,
       historias,
       confirmar = false,
-    }: z.input<typeof writeSchemas.cargar_historias>) =>
-      execute({
-        operation: 'cargar_historias',
-        target: equipo_id + '/' + sprint_id,
-        content: { historias },
-        body: { stories: historias.map(aHistoriaApi) },
-        path:
-          '/v2/teams/' +
-          encodeURIComponent(equipo_id) +
-          '/sprints/' +
-          encodeURIComponent(sprint_id) +
-          '/stories/bulk',
-        confirmar,
-        method: 'POST',
-        unsigned: false,
-      }),
+    }: z.input<typeof writeSchemas.cargar_historias>) => {
+      try {
+        const sprintId = await resolveSprintId(api, equipo_id, sprint_id);
+        return execute({
+          operation: 'cargar_historias',
+          target: equipo_id + '/' + sprintId,
+          content: { historias },
+          body: { stories: historias.map(aHistoriaApi) },
+          path: `/v2/teams/${encodeURIComponent(equipo_id)}/sprints/${encodeURIComponent(sprintId)}/stories/bulk`,
+          confirmar,
+          method: 'POST',
+          unsigned: false,
+        });
+      } catch (error) {
+        return writeError(error);
+      }
+    },
     crear_sprint: ({
       equipo_id,
+      preview_id,
+      numero,
       confirmar = false,
       ...data
-    }: z.input<typeof writeSchemas.crear_sprint>) =>
-      execute({
+    }: z.input<typeof writeSchemas.crear_sprint>) => {
+      const displayNumber = numero === undefined ? undefined : Number(numero);
+      return execute({
         operation: 'crear_sprint',
         target: equipo_id,
-        content: data,
+        content: { ...data, numero: displayNumber },
         body: {
           projectId: data.proyecto_id,
+          ...(displayNumber !== undefined && { displayNumber }),
           startDate: data.fecha_inicio,
           endDate: data.fecha_fin,
           ...(data.objetivo === undefined ? {} : { objective: data.objetivo }),
@@ -279,9 +344,11 @@ export function createWriteTools(
         },
         path: '/v2/teams/' + encodeURIComponent(equipo_id) + '/sprints',
         confirmar,
+        previewId: preview_id,
         method: 'POST',
         unsigned: data.historias === undefined,
-      }),
+      });
+    },
     actualizar_historia: async ({
       codigo,
       confirmar = false,

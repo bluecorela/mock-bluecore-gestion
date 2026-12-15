@@ -91,6 +91,7 @@ describe('TeamsService', () => {
           states.map((status, index) => ({
             id: `id-${index}`,
             code: `sprint-${index}`,
+            sprint_number: index + 1,
             team_id: 'team',
             start_date: `2026-11-${20 - index}`,
             end_date: null,
@@ -224,62 +225,70 @@ describe('TeamsService', () => {
     ]);
   });
 
-  it('sends a complete sprint evaluation to the data service', async () => {
-    const evaluation = {
-      teamId: 'sgb-evolucion',
-      sprintId: 'sprint-17',
-      startDate: '2026-08-03',
-      endDate: '2026-08-14',
-      engineer: 'Ana Pérez',
-      metrics: { total1: 90 },
-      finalScore: 90,
-      ratingLabel: 'Excelente',
-      evaluatorEmail: 'architect@bluecorela.com',
-    };
-    jest.spyOn(dataService, 'saveEvaluation').mockResolvedValue({
-      ok: true,
-      sprintClosed: false,
-      evaluatedMembers: 1,
-      expectedMembers: 1,
-      nextState: {
-        sprintId: 'sprint-18',
-        sprintNumber: 18,
-        teamMembers: [],
-        dates: { startDate: '2026-08-17', endDate: '2026-08-21' },
-        datesSaved: false,
-        sprintClosed: false,
-      },
-    });
-    jest.spyOn(dataService, 'getSprint').mockResolvedValue({
-      id: 'sprint-id',
-      code: 'sprint-17',
-      team_id: 'sgb-evolucion',
-      start_date: '2026-08-03',
-      end_date: '2026-08-14',
-      sprint_closed: false,
-      status: 'in_progress',
-    });
-    jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([
-      {
-        id: 'employee-id',
-        name: 'Ana Pérez',
-        email: null,
-        role: null,
+  it.each(['sprint-id', null])(
+    'envía el UUID esperado %s al guardar la evaluación',
+    async (expectedSprintId) => {
+      const evaluation = {
         teamId: 'sgb-evolucion',
-        status: 'activo',
-        onVacation: false,
-        replacementStartSprintId: null,
-      },
-    ]);
+        sprintId: 'sprint-17',
+        startDate: '2026-08-03',
+        endDate: '2026-08-14',
+        engineer: 'Ana Pérez',
+        metrics: { total1: 90 },
+        finalScore: 90,
+        ratingLabel: 'Excelente',
+        evaluatorEmail: 'architect@bluecorela.com',
+      };
+      jest.spyOn(dataService, 'saveEvaluation').mockResolvedValue({
+        ok: true,
+        sprintClosed: false,
+        evaluatedMembers: 1,
+        expectedMembers: 1,
+        nextState: {
+          sprintId: 'sprint-18',
+          sprintNumber: 18,
+          teamMembers: [],
+          dates: { startDate: '2026-08-17', endDate: '2026-08-21' },
+          datesSaved: false,
+          sprintClosed: false,
+        },
+      });
+      jest.spyOn(dataService, 'getSprint').mockResolvedValue(
+        expectedSprintId
+          ? {
+              id: expectedSprintId,
+              code: 'sprint-17',
+              sprint_number: 17,
+              team_id: 'sgb-evolucion',
+              start_date: '2026-08-03',
+              end_date: '2026-08-14',
+              sprint_closed: false,
+              status: 'in_progress',
+            }
+          : null,
+      );
+      jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([
+        {
+          id: 'employee-id',
+          name: 'Ana Pérez',
+          email: null,
+          role: null,
+          teamId: 'sgb-evolucion',
+          status: 'activo',
+          onVacation: false,
+          replacementStartSprintId: null,
+        },
+      ]);
 
-    await expect(service.saveEvaluation(evaluation)).resolves.toMatchObject({
-      ok: true,
-    });
-    expect(dataService.saveEvaluation).toHaveBeenCalledWith({
-      ...evaluation,
-      employeeId: 'employee-id',
-    });
-  });
+      await expect(service.saveEvaluation(evaluation)).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(dataService.saveEvaluation).toHaveBeenCalledWith(
+        { ...evaluation, employeeId: 'employee-id' },
+        expectedSprintId,
+      );
+    },
+  );
 
   it('rejects an incomplete sprint evaluation', async () => {
     await expect(
@@ -327,6 +336,7 @@ describe('TeamsService', () => {
       {
         id: 'sprint-id',
         code: 'sprint-1',
+        sprint_number: 1,
         team_id: 'gb-web',
         start_date: '2026-08-03',
         end_date: '2026-08-14',

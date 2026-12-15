@@ -1,6 +1,10 @@
 import { StoryLoadService } from '../load/story-load.service';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
-import { BadRequestException, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { CreateSprintDto, UpdateSprintDto } from '../dto/sprint.dto';
 import { SprintsService } from './sprints.service';
 import { SprintsRepository } from '../repositories/sprints.repository';
@@ -23,6 +27,7 @@ describe('SprintsService initialContext', () => {
     teamId: 'team-id',
     projectId: 'project-id',
     sprintNumber,
+    displayNumber: sprintNumber,
     name: `Sprint-${sprintNumber}`,
     objective: null,
     status,
@@ -46,6 +51,8 @@ describe('SprintsService initialContext', () => {
     findTransfersIn: jest.fn(),
     findTeamInitiatives: jest.fn(),
     findByTeam: jest.fn(),
+    nextDisplayNumber: jest.fn(),
+    hasDisplayNumber: jest.fn(),
     findActiveInitiatives: jest.fn(),
     findInitiativesForPeriod: jest.fn(),
     findById: jest.fn(),
@@ -67,6 +74,7 @@ describe('SprintsService initialContext', () => {
     findTeamOrganization: jest.fn(),
     findEmployees: jest.fn(),
     findTeamLeaders: jest.fn(),
+    assertTeamLeader: jest.fn(),
   };
   const storyLoad = {
     previewNewSprint: jest.fn(),
@@ -88,6 +96,9 @@ describe('SprintsService initialContext', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    repository.nextDisplayNumber.mockResolvedValue(1);
+    repository.hasDisplayNumber.mockResolvedValue(false);
+    organizationService.assertTeamLeader.mockResolvedValue(undefined);
     repository.findNextPlannedSprint.mockResolvedValue(null);
     repository.findTransfersOut.mockResolvedValue([]);
     repository.findTransfersIn.mockResolvedValue([]);
@@ -177,7 +188,7 @@ describe('SprintsService initialContext', () => {
       true,
       true,
       false,
-      'Las HU pendientes se moverán al Sprint-5 con su mismo código y estado.',
+      'Las HU pendientes se moverán al Sprint-25 con su mismo código y estado.',
     ],
     [
       true,
@@ -193,7 +204,7 @@ describe('SprintsService initialContext', () => {
         sprint('sprint-id', 4, 'in_progress'),
       );
       repository.findNextPlannedSprint.mockResolvedValue(
-        next ? { id: 'next', name: 'Sprint-5', sprintNumber: 5 } : null,
+        next ? { id: 'next', name: 'Sprint-25', sprintNumber: 5 } : null,
       );
       itemsRepository.findAll.mockImplementation(async (table: string) =>
         table === 'sprint_user_stories'
@@ -204,7 +215,7 @@ describe('SprintsService initialContext', () => {
       );
       const result = await service.closureSummary('team-id', 'sprint-id');
       expect(result).toMatchObject({
-        nextSprint: next ? { id: 'next', name: 'Sprint-5' } : null,
+        nextSprint: next ? { id: 'next', name: 'Sprint-25' } : null,
         requiresNextSprint,
         carryOverMessage,
       });
@@ -349,7 +360,11 @@ describe('SprintsService initialContext', () => {
         });
         itemsRepository.findAll.mockResolvedValue([]);
         repository.findTransfersOut.mockResolvedValue([
-          { storyId: '4', targetSprintId: 'six', targetSprintName: 'Sprint-6' },
+          {
+            storyId: '4',
+            targetSprintId: 'ten',
+            targetSprintName: 'Sprint-10',
+          },
           ...['1', '2', '3', '1'].map((storyId) => ({
             storyId,
             targetSprintId: 'five',
@@ -363,7 +378,7 @@ describe('SprintsService initialContext', () => {
         expect(result.stories).toMatchObject({
           transferredOut: [
             { sprintId: 'five', sprintName: 'Sprint-5', count: 3 },
-            { sprintId: 'six', sprintName: 'Sprint-6', count: 1 },
+            { sprintId: 'ten', sprintName: 'Sprint-10', count: 1 },
           ],
         });
         expect(repository.findById).toHaveBeenCalledWith(
@@ -444,8 +459,9 @@ describe('SprintsService initialContext', () => {
   });
 
   it('prioritizes an active sprint over a completed sprint covering today', async () => {
+    repository.nextDisplayNumber.mockResolvedValue(43);
     const sprints = [
-      sprint('completed', 3, 'completed'),
+      { ...sprint('completed', 3, 'completed'), displayNumber: 42 },
       sprint('active', 4, 'in_progress'),
     ];
     repository.findByTeam.mockResolvedValue(sprints);
@@ -457,6 +473,8 @@ describe('SprintsService initialContext', () => {
     const context = await service.initialContext('team-id', '2026-09-16');
 
     expect(context.selectedSprint?.id).toBe('active');
+    expect(context.nextDisplayNumber).toBe(43);
+    expect(repository.nextDisplayNumber).toHaveBeenCalledWith('team-id');
     expect(history).toHaveBeenCalledWith('team-id', 3, sprints);
     expect(repository.findByTeam).toHaveBeenCalledTimes(1);
   });
@@ -467,9 +485,19 @@ describe('SprintsService initialContext', () => {
     const context = await service.initialContext('team-id', '2026-09-16');
 
     expect(context.selectedSprint).toBeNull();
+    expect(context.nextDisplayNumber).toBe(1);
     expect(context.dashboard).toBeNull();
     expect(context.activeInitiatives).toEqual([{ id: 'initiative' }]);
     expect(repository.findByTeam).toHaveBeenCalledTimes(1);
+  });
+
+  it('devuelve nextDisplayNumber null si la sugerencia supera el máximo', async () => {
+    repository.nextDisplayNumber.mockResolvedValue(null);
+    repository.findByTeam.mockResolvedValue([]);
+
+    const context = await service.initialContext('team-id', '2026-09-16');
+
+    expect(context.nextDisplayNumber).toBeNull();
   });
 
   it('loads initiatives by the selected sprint date range', async () => {
@@ -604,6 +632,8 @@ describe('SprintsService initialContext', () => {
         startDate: '2026-09-15',
         endDate: '2026-09-28',
         userStoryCount: 8,
+        displayNumber: 25,
+        name: 'Nombre legado',
       },
       user,
     );
@@ -615,8 +645,12 @@ describe('SprintsService initialContext', () => {
         start_date: '2026-09-15',
         end_date: '2026-09-28',
         status: 'planned',
+        display_number: 25,
       }),
       8,
+    );
+    expect(repository.createWithStories.mock.calls[0][1]).not.toHaveProperty(
+      'name',
     );
   });
 
@@ -670,7 +704,9 @@ describe('SprintsService initialContext', () => {
         committedPoints: 3,
         stories,
       };
+      repository.nextDisplayNumber.mockResolvedValue(26);
       const signedSprint = {
+        displayNumber: 26,
         projectId: input.projectId,
         startDate: input.startDate,
         endDate: input.endDate,
@@ -680,8 +716,23 @@ describe('SprintsService initialContext', () => {
         scrumMasterId: 'sm-id',
       };
 
-      await service.preview('team-id', request, user);
-      await service.create('team-id', { ...request, confirmationToken }, user);
+      const preview = await service.preview('team-id', request, user);
+      expect(preview.sprint).toMatchObject({
+        displayNumber: 26,
+        name: 'Sprint-26',
+      });
+      repository.nextDisplayNumber.mockResolvedValue(27);
+      await service.create(
+        'team-id',
+        {
+          ...request,
+          confirmationToken,
+          displayNumber: preview.sprint.displayNumber,
+        },
+        user,
+      );
+      expect(repository.nextDisplayNumber).toHaveBeenCalledTimes(1);
+      expect(repository.hasDisplayNumber).not.toHaveBeenCalled();
 
       expect(storyLoad.previewNewSprint).toHaveBeenCalledWith(
         'team-id',
@@ -695,6 +746,7 @@ describe('SprintsService initialContext', () => {
         signedSprint,
         {
           project_id: input.projectId,
+          display_number: 26,
           start_date: input.startDate,
           end_date: input.endDate,
           objective: 'Objetivo del sprint',
@@ -709,6 +761,45 @@ describe('SprintsService initialContext', () => {
         storyLoad.applyNewSprint.mock.calls[0][2],
       );
       expect(repository.createWithStories).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { stories: undefined },
+      { stories: [{ name: 'Historia', storyPoints: 3 }] },
+    ])(
+      'rechaza la N tomada al generar la vista previa con historias $stories',
+      async ({ stories }) => {
+        repository.hasDisplayNumber.mockResolvedValue(true);
+        await expect(
+          service.preview(
+            'team-id',
+            { ...input, userStoryCount: 0, displayNumber: 5, stories },
+            user,
+          ),
+        ).rejects.toMatchObject({
+          status: 409,
+          response: {
+            code: 'SPRINT_NUMBER_TAKEN',
+            message: 'Ya existe Sprint-5 en este equipo',
+          },
+        });
+        expect(repository.hasDisplayNumber).toHaveBeenCalledWith('team-id', 5);
+        expect(repository.nextDisplayNumber).not.toHaveBeenCalled();
+        expect(storyLoad.previewNewSprint).not.toHaveBeenCalled();
+      },
+    );
+
+    it('requiere una N manual para la vista previa si se agotó la sugerencia', async () => {
+      repository.nextDisplayNumber.mockResolvedValue(null);
+      await expect(service.preview('team-id', input, user)).rejects.toThrow(
+        'No hay un número de sprint disponible; indica uno manualmente',
+      );
+      const preview = await service.preview(
+        'team-id',
+        { ...input, displayNumber: 5 },
+        user,
+      );
+      expect(preview.sprint).toMatchObject({ displayNumber: 5, name: 'Sprint-5' });
     });
 
     it.each(['', '   ', undefined])(
@@ -846,15 +937,160 @@ describe('SprintsService initialContext', () => {
     it('actualiza el objetivo sin consultar ni enviar líderes', async () => {
       repository.findById.mockResolvedValue(sprint('sprint-id', 4, 'planned'));
 
-      await service.update('team-id', 'sprint-id', {
-        objective: 'Nuevo objetivo',
-      });
+      await service.update(
+        'team-id',
+        'sprint-id',
+        {
+          objective: 'Nuevo objetivo',
+          name: 'Nombre legado',
+        },
+        user,
+      );
 
       expect(organizationService.findTeamLeaders).not.toHaveBeenCalled();
-      expect(repository.update).toHaveBeenCalledWith('team-id', 'sprint-id', {
-        objective: 'Nuevo objetivo',
-      });
+      expect(repository.update).toHaveBeenCalledWith(
+        'team-id',
+        'sprint-id',
+        {
+          objective: 'Nuevo objetivo',
+        },
+        'planned',
+      );
     });
+  });
+
+  describe('cambio del número visible', () => {
+    const sm = { ...user, role: 'Scrum Master' } as AuthenticatedUser;
+
+    it('permite al SM editar fechas con el número actual e ignora name', async () => {
+      repository.findById.mockResolvedValue(sprint('sprint-id', 4, 'planned'));
+      organizationService.findTeamOrganization.mockResolvedValue({
+        assignments: [
+          {
+            project: { id: 'project-id' },
+            startedAt: '2026-09-01',
+            endedAt: null,
+          },
+        ],
+      });
+      await service.update(
+        'team-id',
+        'sprint-id',
+        {
+          displayNumber: 4,
+          endDate: '2026-09-28',
+          name: 'Nombre legado',
+        },
+        sm,
+      );
+      expect(organizationService.assertTeamLeader).not.toHaveBeenCalled();
+      expect(repository.update).toHaveBeenCalledWith(
+        'team-id',
+        'sprint-id',
+        {
+          end_date: '2026-09-28',
+        },
+        'planned',
+      );
+    });
+
+    it('rechaza una edición de configuración si el sprint se cierra al guardar', async () => {
+      repository.findById
+        .mockResolvedValueOnce(sprint('sprint-id', 4, 'planned'))
+        .mockResolvedValueOnce(sprint('sprint-id', 4, 'completed'));
+      organizationService.findTeamOrganization.mockResolvedValue({
+        assignments: [
+          {
+            project: { id: 'project-id' },
+            startedAt: '2026-09-01',
+            endedAt: null,
+          },
+        ],
+      });
+      repository.update.mockResolvedValueOnce(null);
+      await expect(
+        service.update('team-id', 'sprint-id', { objective: 'Nuevo' }, user),
+      ).rejects.toMatchObject({ response: { code: 'SPRINT_NOT_WRITABLE' } });
+      expect(repository.update).toHaveBeenCalledWith(
+        'team-id',
+        'sprint-id',
+        { objective: 'Nuevo' },
+        'planned',
+      );
+    });
+
+    it('rechaza al SM si pide otro número', async () => {
+      repository.findById.mockResolvedValue(sprint('sprint-id', 4, 'planned'));
+      organizationService.assertTeamLeader.mockRejectedValue(
+        new ForbiddenException(),
+      );
+      await expect(
+        service.update('team-id', 'sprint-id', { displayNumber: 7 }, sm),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(organizationService.assertTeamLeader).toHaveBeenCalledWith(
+        'team-id',
+        sm,
+        ['ARCHITECT'],
+      );
+      expect(repository.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['completed', 'cancelled'] as const)(
+      'permite cambiar solo la N en %s aunque falte el proyecto o las fechas sean incoherentes',
+      async (status) => {
+        repository.findById.mockResolvedValue({
+          ...sprint('sprint-id', 4, status),
+          projectId: null,
+          endDate: '2026-08-01',
+        });
+        await service.update(
+          'team-id',
+          'sprint-id',
+          {
+            displayNumber: 7,
+            name: 'Legado',
+          },
+          user,
+        );
+        expect(organizationService.assertTeamLeader).toHaveBeenCalledWith(
+          'team-id',
+          user,
+          ['ARCHITECT'],
+        );
+        expect(repository.update).toHaveBeenCalledWith(
+          'team-id',
+          'sprint-id',
+          {
+            display_number: 7,
+          },
+          undefined,
+        );
+        expect(organizationService.findTeamOrganization).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['completed', 'cancelled'] as const)(
+      'rechaza otros campos en %s aunque repitan el valor actual',
+      async (status) => {
+        repository.findById.mockResolvedValue(sprint('sprint-id', 4, status));
+        await expect(
+          service.update(
+            'team-id',
+            'sprint-id',
+            {
+              displayNumber: 7,
+              committedPoints: 0,
+            },
+            user,
+          ),
+        ).rejects.toMatchObject({
+          status: 400,
+          response: { code: 'SPRINT_NOT_WRITABLE' },
+        });
+        expect(repository.update).not.toHaveBeenCalled();
+        expect(organizationService.findTeamOrganization).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it('includes initiatives requiring attention in closure pending counts and excludes completed ones', async () => {

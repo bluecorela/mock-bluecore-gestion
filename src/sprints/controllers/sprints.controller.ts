@@ -155,7 +155,9 @@ export class SprintsController {
   @Patch(':sprintId')
   @UseGuards(RolesGuard)
   @Roles('Admin', 'Scrum Master', 'Arquitecto')
-  @ApiOperation({ summary: 'Update a planned sprint configuration' })
+  @ApiOperation({
+    summary: 'Actualiza la configuración o el número del sprint',
+  })
   async update(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
     @Param('sprintId', new ParseUUIDPipe()) sprintId: string,
@@ -166,7 +168,7 @@ export class SprintsController {
       'ARCHITECT',
       'SCRUM_MASTER',
     ]);
-    return this.service.update(teamId, sprintId, input);
+    return this.service.update(teamId, sprintId, input, user);
   }
 
   @Post(':sprintId/start')

@@ -47,7 +47,9 @@ describe('OtoService configuration', () => {
     const dataService = {
       getTeam: jest.fn().mockResolvedValue({ id: 'gb-web', name: 'GB Web' }),
       getEmployeeByTeam: jest.fn().mockResolvedValue([{ id: 'employee-1' }]),
-      getSprintsByTeam: jest.fn().mockResolvedValue([{ code: 'sprint-1' }]),
+      getSprintsByTeam: jest.fn().mockResolvedValue([
+        { code: 'sprint-1', sprint_number: 7 },
+      ]),
       getOtoConfig: jest.fn().mockResolvedValue({ sections: [] }),
       getOtoHistory: jest.fn().mockResolvedValue([{ id: 'session-1' }]),
     };
@@ -58,7 +60,14 @@ describe('OtoService configuration', () => {
     await expect(service.getContext('gb-web')).resolves.toMatchObject({
       team: { id: 'gb-web' },
       members: [{ id: 'employee-1' }],
-      sprints: [{ id: 'sprint-1', name: 'sprint-1', sprintClosed: null }],
+      sprints: [
+        {
+          id: 'sprint-1',
+          name: 'sprint-1',
+          sprintNumber: 7,
+          sprintClosed: null,
+        },
+      ],
       history: [{ id: 'session-1' }],
     });
   });

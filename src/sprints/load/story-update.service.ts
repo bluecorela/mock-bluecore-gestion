@@ -119,7 +119,7 @@ export class StoryUpdateService {
     if (matches.length > 1) {
       const names = matches
         .map(({ sprints }) => sprints.name)
-        .sort()
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
         .join(', ');
       throw new ConflictException(
         `El código ${code} aparece en varios sprints (${names}); corrígelo antes de actualizar`,

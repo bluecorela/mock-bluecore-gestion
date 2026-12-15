@@ -57,6 +57,7 @@ describe('StoryLoadService', () => {
     tokens = module.get(LoadConfirmationService);
   });
   const config = {
+    displayNumber: 24,
     projectId: 'p',
     startDate: '2026-11-01',
     endDate: '2026-11-10',
@@ -73,10 +74,12 @@ describe('StoryLoadService', () => {
     const preview = await service.previewNewSprint('t', user, config, input);
     expect(issue).toHaveBeenCalledWith({
       operation: 'sprint_create',
+      displayNumber: 24,
       target: 't',
       employeeId: '11111111-1111-4111-8111-111111111111',
       content: {
         sprint: {
+          displayNumber: 24,
           projectId: 'p',
           startDate: '2026-11-01',
           endDate: '2026-11-10',
@@ -98,7 +101,7 @@ describe('StoryLoadService', () => {
     );
     expect(sprint.createWithStoryLoad).toHaveBeenCalledWith(
       't',
-      { project_id: 'p' },
+      { project_id: 'p', display_number: 24 },
       [
         {
           name: 'Historia',
@@ -189,6 +192,47 @@ describe('StoryLoadService', () => {
     ).rejects.toThrow('La confirmación no es válida');
     expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
   });
+  it('usa la N firmada aunque la confirmación omita el número y rechaza cambiarla', async () => {
+    const signed = { ...config, displayNumber: 26 };
+    const preview = await service.previewNewSprint('t', user, signed, dto);
+    const confirmation = {
+      ...dto,
+      confirmationToken: preview.confirmationToken!,
+    };
+
+    await expect(
+      service.applyNewSprint(
+        't',
+        user,
+        { ...config, displayNumber: 27 },
+        {},
+        confirmation,
+      ),
+    ).rejects.toThrow('La confirmación no es válida');
+    expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
+
+    const conflict = new ConflictException(
+      'Ya existe Sprint-26 en este equipo',
+    );
+    sprint.createWithStoryLoad.mockRejectedValueOnce(conflict);
+    await expect(
+      service.applyNewSprint(
+        't',
+        user,
+        { ...config, displayNumber: undefined },
+        {},
+        confirmation,
+      ),
+    ).rejects.toBe(conflict);
+    expect(sprint.createWithStoryLoad).toHaveBeenCalledWith(
+      't',
+      { display_number: 26 },
+      expect.any(Array),
+      expect.any(String),
+      user.employeeId,
+    );
+  });
+
   it('replanifica antes de crear y rechaza error de fila sin RPC', async () => {
     const input = { stories: [{ ...dto.stories[0], code: 'HU-7' }] };
     const preview = await service.previewNewSprint('t', user, config, input);
@@ -526,6 +570,27 @@ describe('StoryLoadService', () => {
     ]);
     expect(repo.findStoriesByCodes).toHaveBeenCalledWith(['HU-7']);
   });
+  it('muestra primero el sprint con el menor número visible si hay HU duplicadas', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      {
+        id: 'x',
+        code: 'HU-7',
+        sprint_id: 'ten',
+        sprints: { name: 'Sprint-10', team_id: 't' },
+      },
+      {
+        id: 'y',
+        code: 'HU-7',
+        sprint_id: 'two',
+        sprints: { name: 'Sprint-2', team_id: 't' },
+      },
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ ...dto.stories[0], code: 'HU-7' }],
+    });
+    expect(preview.errors[0].message).toBe('HU-7 pertenece al Sprint-2');
+  });
+
   it('updates destination stories despite historical duplicates and exposes changed assignee emails', async () => {
     items.findAll.mockResolvedValue([
       {

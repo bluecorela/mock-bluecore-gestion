@@ -1,3 +1,4 @@
+import { resolveSprintId, type SprintReference } from './sprint-reference';
 import { ApiError, type InternalApi } from '../internal-api';
 import { deHistoriaApi, ESTADOS_INVERSOS, type HistoriaApi } from '../labels';
 
@@ -10,6 +11,7 @@ interface Organization {
   assignments: { endedAt: string | null; project: Team }[];
 }
 interface Sprint extends Team {
+  displayNumber: number;
   status: string;
   startDate: string;
   endDate: string;
@@ -73,6 +75,7 @@ export function createReadTools(api: InternalApi) {
         ).map((s) => ({
           id: s.id,
           nombre: s.name,
+          numero: s.displayNumber,
           estado: ESTADOS_INVERSOS[s.status] ?? s.status,
           fecha_inicio: s.startDate,
           fecha_fin: s.endDate,
@@ -83,12 +86,13 @@ export function createReadTools(api: InternalApi) {
       sprint_id,
     }: {
       equipo_id: string;
-      sprint_id: string;
+      sprint_id: SprintReference;
     }) =>
       result(async () => {
+        const sprintId = await resolveSprintId(api, equipo_id, sprint_id);
         const [stories, employees, organization] = await Promise.all([
           api.get<HistoriaApi[]>(
-            `/v2/teams/${encodeURIComponent(equipo_id)}/sprints/${encodeURIComponent(sprint_id)}/stories`,
+            `/v2/teams/${encodeURIComponent(equipo_id)}/sprints/${encodeURIComponent(sprintId)}/stories`,
           ),
           api.get<Employee[]>(
             `/v2/employees?teamId=${encodeURIComponent(equipo_id)}`,

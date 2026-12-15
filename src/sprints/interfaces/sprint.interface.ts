@@ -9,6 +9,7 @@ export interface Sprint {
   teamId: string;
   projectId: string;
   sprintNumber: number;
+  displayNumber: number;
   name: string;
   objective: string | null;
   status: SprintStatus;

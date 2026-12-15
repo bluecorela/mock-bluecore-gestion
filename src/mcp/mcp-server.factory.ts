@@ -7,6 +7,7 @@ import {
   writeSchemas,
   writeDescriptions,
 } from './tools/write-tools';
+import { sprintReference } from './tools/sprint-reference';
 import { createReadTools } from './tools/read-tools';
 import {
   createUserTools,
@@ -71,8 +72,8 @@ export function createServer(
     'listar_historias',
     {
       description:
-        'Lista las historias de un sprint y el correo de sus responsables.',
-      inputSchema: { equipo_id: z.guid(), sprint_id: z.guid() },
+        'Lista las historias y correos de responsables por UUID, Sprint-N o N.',
+      inputSchema: { equipo_id: z.guid(), sprint_id: sprintReference },
     },
     tools.listar_historias,
   );

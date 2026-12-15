@@ -1,4 +1,7 @@
-import { sprintExceptionFromSupabase } from '../sprint-error-codes';
+import {
+  sprintErrorException,
+  sprintExceptionFromSupabase,
+} from '../sprint-error-codes';
 import { sprintErrorMessage } from '../sprint-error-message';
 import { translateStoryLoadError } from '../load/story-load.repository';
 import {
@@ -15,6 +18,7 @@ import {
   mapTeamInitiative,
 } from '../mappers/sprint.mapper';
 import type { SprintStatus } from '../interfaces/sprint.interface';
+import { MAX_SPRINT_DISPLAY_NUMBER } from '../sprint-number';
 
 @Injectable()
 export class SprintsRepository {
@@ -33,6 +37,39 @@ export class SprintsRepository {
     const { data, error } = await query;
     if (error) this.fail('sprints', error);
     return (data ?? []).map((row) => mapSprint(row));
+  }
+
+  async nextDisplayNumber(teamId: string): Promise<number | null> {
+    const resolvedTeamId = await this.resolveTeamId(teamId);
+    if (!resolvedTeamId) return 1;
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .from('sprints')
+      .select('display_number')
+      .eq('team_id', resolvedTeamId)
+      .order('display_number', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) this.fail('número de sprint', error);
+    const nextNumber = (data?.display_number ?? 0) + 1;
+    return nextNumber <= MAX_SPRINT_DISPLAY_NUMBER ? nextNumber : null;
+  }
+
+  async hasDisplayNumber(
+    teamId: string,
+    displayNumber: number,
+  ): Promise<boolean> {
+    const resolvedTeamId = await this.resolveTeamId(teamId);
+    if (!resolvedTeamId) return false;
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .from('sprints')
+      .select('display_number')
+      .eq('team_id', resolvedTeamId)
+      .eq('display_number', displayNumber)
+      .maybeSingle();
+    if (error) this.fail('número de sprint', error);
+    return data !== null;
   }
 
   async findById(teamId: string, sprintId: string) {
@@ -292,7 +329,10 @@ export class SprintsRepository {
         p_confirmation_id: confirmationId,
         p_employee_id: employeeId,
       });
-    if (error) translateStoryLoadError(error);
+    if (error) {
+      this.assertDisplayNumberAvailable(error);
+      translateStoryLoadError(error);
+    }
     return {
       sprint: mapSprint(data.sprint),
       created: data.created as Array<{ id: string; code: string }>,
@@ -319,15 +359,17 @@ export class SprintsRepository {
     teamId: string,
     sprintId: string,
     input: Record<string, unknown>,
+    expectedStatus?: SprintStatus,
   ) {
-    const { data, error } = await this.supabaseClient
+    let query = this.supabaseClient
       .getV2Client()
       .from('sprints')
       .update(input)
       .eq('id', sprintId)
-      .eq('team_id', teamId)
-      .select('*')
-      .maybeSingle();
+      .eq('team_id', teamId);
+    // La configuración solo se guarda si el estado validado sigue vigente.
+    if (expectedStatus) query = query.eq('status', expectedStatus);
+    const { data, error } = await query.select('*').maybeSingle();
     if (error) this.fail('sprint', error);
     return data ? mapSprint(data) : null;
   }
@@ -386,6 +428,7 @@ export class SprintsRepository {
     if (codedError) throw codedError;
     // Respaldo eliminable cuando la nube tenga la migración 20261118.
     if (error.code === '23505') {
+      this.assertDisplayNumberAvailable(error);
       throw new ConflictException(`Conflict while saving ${resource}`);
     }
     if (['23503', '23514', 'P0001'].includes(error.code ?? '')) {
@@ -393,6 +436,27 @@ export class SprintsRepository {
     }
     throw new InternalServerErrorException(
       `Could not access ${resource}: ${sprintErrorMessage(error.message) || 'unknown error'}`,
+    );
+  }
+
+  private assertDisplayNumberAvailable(error: {
+    code?: string;
+    details?: string;
+    message?: string;
+  }) {
+    if (
+      error.code !== '23505' ||
+      !error.message?.includes('"sprints_team_display_number_key"')
+    )
+      return;
+    const number = /\(team_id,\s*display_number\)=\([^,]+,\s*(\d+)\)/.exec(
+      error.details ?? '',
+    )?.[1];
+    throw sprintErrorException(
+      'SPRINT_NUMBER_TAKEN',
+      number
+        ? `Ya existe Sprint-${number} en este equipo`
+        : 'El número de sprint ya existe en este equipo',
     );
   }
 

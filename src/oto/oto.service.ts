@@ -205,6 +205,7 @@ export class OtoService {
       sprints: sprints.map((sprint) => ({
         id: sprint.code,
         name: sprint.code,
+        sprintNumber: sprint.sprint_number,
         startDate: sprint.start_date ?? null,
         endDate: sprint.end_date ?? null,
         sprintClosed: sprint.sprint_closed ?? null,

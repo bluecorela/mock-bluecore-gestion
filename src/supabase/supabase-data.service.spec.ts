@@ -4,6 +4,210 @@ import { SupabaseDataService } from './supabase-data.service';
 import { SupabaseClient } from './supabase.client';
 import { TeamDirectoryRepository } from './repositories/team-directory.repository';
 import { NavigationRepository } from './repositories/navigation.repository';
+import type { Sprint } from './interfaces/supabase-interface';
+
+describe('SupabaseDataService: evaluación por número visible', () => {
+  const rpc = jest.fn();
+  const teamQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    is: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    maybeSingle: jest.fn().mockResolvedValue({
+      data: { id: 'uuid-equipo', code: 'equipo' },
+      error: null,
+    }),
+  };
+  const sprintQuery = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    maybeSingle: jest.fn().mockResolvedValue({
+      data: { id: 'uuid-sprint-1', sprint_number: 1, name: 'Sprint-5' },
+      error: null,
+    }),
+  };
+  const evaluation = {
+    teamId: 'equipo',
+    employeeId: 'uuid-empleado',
+    sprintId: 'Sprint-5',
+    startDate: '2026-12-01',
+    endDate: '2026-12-15',
+    engineer: 'Ana',
+    metrics: {},
+    finalScore: 90,
+    ratingLabel: 'Bueno',
+    evaluatorEmail: 'lider@example.com',
+  };
+  let service: SupabaseDataService;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module = await Test.createTestingModule({
+      providers: [
+        SupabaseDataService,
+        { provide: OrganizationRepository, useValue: {} },
+        { provide: TeamDirectoryRepository, useValue: {} },
+        { provide: NavigationRepository, useValue: {} },
+        {
+          provide: SupabaseClient,
+          useValue: {
+            getV2Client: () => ({
+              rpc,
+              from: (table: string) =>
+                table === 'teams' ? teamQuery : sprintQuery,
+            }),
+          },
+        },
+      ],
+    }).compile();
+    service = module.get(SupabaseDataService);
+  });
+
+  it('busca el sprint por su N visible antes de validar las fechas', async () => {
+    await expect(service.getSprint('equipo', 'Sprint-5')).resolves.toMatchObject(
+      { id: 'uuid-sprint-1', code: 'Sprint-5' },
+    );
+    expect(sprintQuery.eq.mock.calls).toEqual([
+      ['team_id', 'uuid-equipo'],
+      ['display_number', 5],
+    ]);
+  });
+
+  it('pasa la N visible y traduce una colisión de la RPC a HTTP 409', async () => {
+    const message = 'Ya existe Sprint-5 en este equipo. Recarga los datos';
+    rpc.mockResolvedValue({
+      error: { code: 'P0001', details: 'SPRINT_NUMBER_TAKEN', message },
+    });
+    await expect(
+      service.saveEvaluation(evaluation, null),
+    ).rejects.toMatchObject({
+      response: { statusCode: 409, code: 'SPRINT_NUMBER_TAKEN', message },
+    });
+    expect(rpc).toHaveBeenCalledWith('save_sprint_evaluation', {
+      p_payload: expect.objectContaining({
+        sprintId: 'Sprint-5',
+        sprintNumber: 5,
+        expectedSprintId: null,
+      }),
+    });
+  });
+
+  it('pasa el UUID validado y traduce un cambio de sprint a HTTP 409', async () => {
+    rpc.mockResolvedValue({
+      error: { code: 'P0001', details: 'SPRINT_CHANGED' },
+    });
+    await expect(
+      service.saveEvaluation(evaluation, 'uuid-sprint-1'),
+    ).rejects.toMatchObject({
+      response: {
+        statusCode: 409,
+        code: 'SPRINT_CHANGED',
+        message: 'El sprint cambió; recarga e inténtalo de nuevo',
+      },
+    });
+    expect(rpc).toHaveBeenCalledWith('save_sprint_evaluation', {
+      p_payload: expect.objectContaining({
+        sprintNumber: 5,
+        expectedSprintId: 'uuid-sprint-1',
+      }),
+    });
+  });
+
+  it('rechaza la N fuera del límite antes de llamar a la RPC', async () => {
+    await expect(
+      service.saveEvaluation(
+        { ...evaluation, sprintId: 'Sprint-100000' },
+        null,
+      ),
+    ).rejects.toMatchObject({ response: { statusCode: 400 } });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  describe('estado de evaluación', () => {
+    const firstSprint: Sprint = {
+      id: 'uuid-sprint-1',
+      code: 'Sprint-20',
+      sprint_number: 1,
+      team_id: 'equipo',
+      start_date: '2026-12-01',
+      end_date: '2026-12-15',
+      sprint_closed: false,
+      status: 'planned',
+    };
+    const secondSprint: Sprint = {
+      ...firstSprint,
+      id: 'uuid-sprint-2',
+      code: 'Sprint-10',
+      sprint_number: 2,
+    };
+
+    beforeEach(() => {
+      jest.spyOn(service, 'getMembersBySprint').mockResolvedValue([]);
+      jest.spyOn(service, 'getEmployeeByTeam').mockResolvedValue([]);
+    });
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('prioriza el sprint en curso sobre los planificados', async () => {
+      jest
+        .spyOn(service, 'getSprintsByTeam')
+        .mockResolvedValue([
+          firstSprint,
+          { ...secondSprint, code: 'Sprint-99999', status: 'in_progress' },
+        ]);
+
+      await expect(
+        service.getSprintEvaluationStatus('equipo'),
+      ).resolves.toMatchObject({
+        sprintId: 'Sprint-99999',
+        sprintNumber: 99999,
+        datesSaved: true,
+      });
+      expect(service.getMembersBySprint).toHaveBeenCalledWith(
+        'equipo',
+        secondSprint.id,
+      );
+    });
+
+    it('sin sprint en curso elige por el número interno', async () => {
+      jest
+        .spyOn(service, 'getSprintsByTeam')
+        .mockResolvedValue([secondSprint, firstSprint]);
+
+      await expect(
+        service.getSprintEvaluationStatus('equipo'),
+      ).resolves.toMatchObject({
+        sprintId: 'Sprint-20',
+        sprintNumber: 20,
+      });
+    });
+
+    it.each([
+      ['Sprint-99998', 'sprint-99999', 99999],
+      ['Sprint-99999', null, null],
+    ])(
+      'limita la sugerencia después de %s',
+      async (code, sprintId, sprintNumber) => {
+        jest
+          .spyOn(service, 'getSprintsByTeam')
+          .mockResolvedValue([
+            { ...firstSprint, code, status: 'completed', sprint_closed: true },
+          ]);
+
+        await expect(
+          service.getSprintEvaluationStatus('equipo'),
+        ).resolves.toMatchObject({
+          sprintId,
+          sprintNumber,
+          teamMembers: [],
+          datesSaved: false,
+          sprintClosed: false,
+        });
+        expect(service.getMembersBySprint).not.toHaveBeenCalled();
+      },
+    );
+  });
+});
 
 describe('SupabaseDataService: alta de equipo', () => {
   it('usa la RPC de alta y conserva el código como id público', async () => {

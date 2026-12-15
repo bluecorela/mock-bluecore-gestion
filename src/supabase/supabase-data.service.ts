@@ -1,5 +1,5 @@
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { SupabaseClient } from './supabase.client';
 import {
   CreatePersonnelData,
@@ -21,6 +21,8 @@ import type { CreateTeamDto } from '../teams/dto/create-team.dto';
 import { TeamDirectoryRepository } from './repositories/team-directory.repository';
 import { NavigationRepository } from './repositories/navigation.repository';
 import type { HISTORICAL_ROLE_CODES } from '../auth/auth.constants';
+import { sprintExceptionFromSupabase } from '../sprints/sprint-error-codes';
+import { MAX_SPRINT_DISPLAY_NUMBER } from '../sprints/sprint-number';
 
 interface RoleSummaryRow {
   id: string;
@@ -559,10 +561,11 @@ export class SupabaseDataService {
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
         sprintId,
       );
+    if (!isUuid && sprintNumber > MAX_SPRINT_DISPLAY_NUMBER) return null;
     query = isUuid
       ? query.eq('id', sprintId)
       : sprintNumber > 0
-        ? query.eq('sprint_number', sprintNumber)
+        ? query.eq('display_number', sprintNumber)
         : query.eq('name', sprintId);
     const { data, error } = await query.maybeSingle();
     if (error) throw error;
@@ -631,6 +634,7 @@ export class SupabaseDataService {
     return {
       id: row.id,
       code: row.name || `sprint-${row.sprint_number}`,
+      sprint_number: row.sprint_number,
       team_id: teamCode,
       start_date: row.start_date,
       end_date: row.end_date,
@@ -1332,12 +1336,10 @@ export class SupabaseDataService {
     const sprints = await this.getSprintsByTeam(teamId);
     const activeSprint = specificSprintId
       ? sprints.find((s) => s.code === specificSprintId)
-      : sprints
+      : (sprints.find((s) => s.status === 'in_progress') ??
+        sprints
           .filter((s) => s.sprint_closed !== true)
-          .sort(
-            (a, b) =>
-              this.getSprintNumero(a.code) - this.getSprintNumero(b.code),
-          )[0];
+          .sort((a, b) => a.sprint_number - b.sprint_number)[0]);
 
     const maxSprintNum = sprints.reduce(
       (max, sprint) => Math.max(max, this.getSprintNumero(sprint.code)),
@@ -1346,10 +1348,21 @@ export class SupabaseDataService {
     const sprintNumber = activeSprint
       ? this.getSprintNumero(activeSprint.code)
       : maxSprintNum + 1;
-    const sprintId = activeSprint
-      ? activeSprint.code
-      : `sprint-${sprintNumber}`;
-    const rawEvaluatedMembers = await this.getMembersBySprint(teamId, sprintId);
+    if (!activeSprint && sprintNumber > MAX_SPRINT_DISPLAY_NUMBER) {
+      return {
+        sprintId: null,
+        sprintNumber: null,
+        teamMembers: [],
+        dates: { startDate: '', endDate: '' },
+        datesSaved: false,
+        sprintClosed: false,
+      };
+    }
+
+    const sprintId = activeSprint?.code ?? `sprint-${sprintNumber}`;
+    const rawEvaluatedMembers = activeSprint
+      ? await this.getMembersBySprint(teamId, activeSprint.id)
+      : [];
     const evaluatedNames = rawEvaluatedMembers.map((e) =>
       String(e.name || '')
         .toLowerCase()
@@ -1414,11 +1427,20 @@ export class SupabaseDataService {
     };
   }
 
-  async saveEvaluation(data: SaveEvaluationRequest) {
+  async saveEvaluation(
+    data: SaveEvaluationRequest,
+    expectedSprintId: string | null,
+  ) {
     const engineerName = data.engineer.split(' – ')[0];
-    const sprintNumber = this.getSprintNumero(data.sprintId);
-    if (!Number.isInteger(sprintNumber) || sprintNumber <= 0) {
-      throw new Error(`Invalid sprint ID: ${data.sprintId}`);
+    const displayNumber = this.getSprintNumero(data.sprintId);
+    if (
+      !Number.isInteger(displayNumber) ||
+      displayNumber < 1 ||
+      displayNumber > MAX_SPRINT_DISPLAY_NUMBER
+    ) {
+      throw new BadRequestException(
+        `El número de sprint debe ser un entero entre 1 y ${MAX_SPRINT_DISPLAY_NUMBER}`,
+      );
     }
     const { data: result, error } = await this.supabaseClient
       .getV2Client()
@@ -1426,7 +1448,8 @@ export class SupabaseDataService {
         p_payload: {
           teamCode: data.teamId,
           sprintId: data.sprintId,
-          sprintNumber,
+          sprintNumber: displayNumber,
+          expectedSprintId,
           startDate: data.startDate,
           endDate: data.endDate,
           employeeName: engineerName,
@@ -1438,7 +1461,7 @@ export class SupabaseDataService {
           comments: data.comments ?? null,
         },
       });
-    if (error) throw error;
+    if (error) throw sprintExceptionFromSupabase(error) ?? error;
     const nextState = await this.getSprintEvaluationStatus(data.teamId);
     return {
       ok: true,

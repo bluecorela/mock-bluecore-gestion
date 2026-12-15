@@ -99,12 +99,17 @@ export class StoryLoadService {
   async previewNewSprint(
     teamId: string,
     user: AuthenticatedUser,
-    sprint: Record<string, unknown>,
+    sprint: Record<string, unknown> & { displayNumber: number },
     dto: StoryLoadDto,
   ): Promise<StoryLoadPreview> {
     const { input, ctx } = await this.newSprintInput(teamId, user, sprint, dto);
     const plan = planStoryLoad(input.content.stories, ctx);
-    const issued = plan.errors.length ? null : this.confirmations.issue(input);
+    const issued = plan.errors.length
+      ? null
+      : this.confirmations.issue({
+          ...input,
+          displayNumber: sprint.displayNumber,
+        });
     return {
       creates: plan.creates.map(({ row, code, name }) => ({ row, code, name })),
       updates: [],
@@ -117,7 +122,7 @@ export class StoryLoadService {
   async applyNewSprint(
     teamId: string,
     user: AuthenticatedUser,
-    sprint: Record<string, unknown>,
+    sprint: Record<string, unknown> & { displayNumber?: number },
     payload: Record<string, unknown>,
     dto: StoryLoadDto,
   ) {
@@ -126,10 +131,21 @@ export class StoryLoadService {
         'Falta confirmationToken; genera la vista previa primero',
       );
     const { input, ctx } = await this.newSprintInput(teamId, user, sprint, dto);
-    const { confirmationId } = this.confirmations.verify(
+    const { confirmationId, displayNumber } = this.confirmations.verify(
       dto.confirmationToken,
       input,
+      sprint.displayNumber === undefined
+        ? (number) => ({
+            ...input.content,
+            sprint: { ...input.content.sprint, displayNumber: number },
+          })
+        : undefined,
     );
+    if (displayNumber === undefined) {
+      throw new BadRequestException(
+        'La confirmación no incluye el número; genera la vista previa de nuevo',
+      );
+    }
     const plan = planStoryLoad(input.content.stories, ctx);
     if (plan.errors.length) {
       const first = plan.errors[0];
@@ -137,7 +153,7 @@ export class StoryLoadService {
     }
     return this.sprintRepository.createWithStoryLoad(
       teamId,
-      payload,
+      { ...payload, display_number: displayNumber },
       plan.creates
         .sort((a, b) => a.row - b.row)
         .map(({ dbRow }) => ({ ...dbRow, expected_id: null })),
@@ -149,7 +165,7 @@ export class StoryLoadService {
   private async newSprintInput(
     teamId: string,
     user: AuthenticatedUser,
-    sprint: Record<string, unknown>,
+    sprint: Record<string, unknown> & { displayNumber?: number },
     dto: StoryLoadDto,
   ) {
     if (!user.employeeId)
@@ -249,8 +265,9 @@ export class StoryLoadService {
     // Historical duplicates: select deterministically by sprint name, then sprint ID.
     for (const match of [...matches].sort(
       (a, b) =>
-        a.sprints.name.localeCompare(b.sprints.name) ||
-        a.sprint_id.localeCompare(b.sprint_id),
+        a.sprints.name.localeCompare(b.sprints.name, undefined, {
+          numeric: true,
+        }) || a.sprint_id.localeCompare(b.sprint_id),
     )) {
       if (match.sprint_id !== sprintId && !codesElsewhere.has(match.code))
         codesElsewhere.set(match.code, {

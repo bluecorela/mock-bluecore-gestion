@@ -401,9 +401,12 @@ export class TeamsService {
       throw new BadRequestException('Sprint o integrante ajeno al equipo');
     }
 
-    return this.supabaseDataService.saveEvaluation({
-      ...(data as SaveEvaluationRequest),
-      employeeId: matchingMembers[0].id,
-    });
+    return this.supabaseDataService.saveEvaluation(
+      {
+        ...(data as SaveEvaluationRequest),
+        employeeId: matchingMembers[0].id,
+      },
+      sprint?.id ?? null,
+    );
   }
 }

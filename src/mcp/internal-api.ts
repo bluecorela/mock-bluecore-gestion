@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly code?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -46,6 +47,7 @@ export class InternalApi {
       if (!response.ok) {
         const payload = (await response.json().catch(() => null)) as {
           message?: string | string[];
+          code?: unknown;
         } | null;
         const message = payload?.message;
         throw new ApiError(
@@ -53,6 +55,7 @@ export class InternalApi {
           Array.isArray(message)
             ? message.join('; ')
             : (message ?? `Error de Bluecore (${response.status})`),
+          typeof payload?.code === 'string' ? payload.code : undefined,
         );
       }
       return response.status === 204

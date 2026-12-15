@@ -27,6 +27,11 @@ export const sprintErrorCodes = {
     status: 400,
     message: 'No se puede modificar un sprint completado',
   },
+  SPRINT_NUMBER_TAKEN: { status: 409, message: undefined },
+  SPRINT_CHANGED: {
+    status: 409,
+    message: 'El sprint cambió; recarga e inténtalo de nuevo',
+  },
   SPRINT_NOT_WRITABLE: { status: 400, message: undefined },
   SPRINT_NOT_PLANNED: {
     status: 400,
