@@ -29,21 +29,21 @@ export class TeamDirectoryRepository {
       if (!teamIds.length) return [];
       const { data, error } = await database
         .from('teams')
-        .select('code,name')
+        .select('id,code,name')
         .in('id', teamIds)
         .is('deleted_at', null)
         .order('name', { ascending: true });
       if (error) throw error;
-      return (data ?? []).map((team) => ({ id: team.code, name: team.name }));
+      return (data ?? []).map((team) => ({ id: team.code, uuid: team.id, name: team.name }));
     }
 
     const query = database
       .from('teams')
-      .select('code,name')
+      .select('id,code,name')
       .is('deleted_at', null);
     const { data, error } = await query.order('name', { ascending: true });
     if (error) throw error;
-    return (data ?? []).map((team) => ({ id: team.code, name: team.name }));
+    return (data ?? []).map((team) => ({ id: team.code, uuid: team.id, name: team.name }));
   }
 
   async getTeam(teamId: string): Promise<Team | null> {

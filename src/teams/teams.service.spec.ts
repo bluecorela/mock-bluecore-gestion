@@ -225,6 +225,28 @@ describe('TeamsService', () => {
     ]);
   });
 
+  it('includes team UUIDs and the selected team UUID in Home context', async () => {
+    jest.spyOn(dataService, 'findLegacyTeamsForUser').mockResolvedValue([
+      { id: 'local-alfa', uuid: '00000000-0000-4000-8000-000000000001', name: 'Local Alfa' },
+      { id: 'local-beta', uuid: '00000000-0000-4000-8000-000000000002', name: 'Local Beta' },
+    ]);
+    jest.spyOn(service, 'getHomeDashboard').mockResolvedValue(null);
+
+    const context = await service.getHomeContext({
+      personnelId: 'employee-id',
+      name: 'Ana',
+      role: 'Arquitecto',
+      teamId: 'local-alfa',
+    } as never);
+
+    expect(context.teams).toEqual([
+      { id: 'local-alfa', uuid: '00000000-0000-4000-8000-000000000001', name: 'Local Alfa' },
+      { id: 'local-beta', uuid: '00000000-0000-4000-8000-000000000002', name: 'Local Beta' },
+    ]);
+    expect(context.selectedTeamId).toBe('local-alfa');
+    expect(context.selectedTeamUuid).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
   it.each(['sprint-id', null])(
     'envía el UUID esperado %s al guardar la evaluación',
     async (expectedSprintId) => {

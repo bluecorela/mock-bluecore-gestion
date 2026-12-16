@@ -53,6 +53,7 @@ export class TeamsService {
   async getHomeContext(user: AuthenticatedUser) {
     const teams = await this.findAllForUser(user);
     const selectedTeamId = teams[0]?.id ?? null;
+    const selectedTeamUuid = teams[0]?.uuid ?? null;
     const dashboard = selectedTeamId
       ? await this.getHomeDashboard(selectedTeamId)
       : null;
@@ -64,8 +65,9 @@ export class TeamsService {
         role: user.role,
         teamId: user.teamId,
       },
-      teams: teams.map((team) => ({ id: team.id, name: team.name })),
+      teams: teams.map((team) => ({ id: team.id, uuid: team.uuid ?? null, name: team.name })),
       selectedTeamId,
+      selectedTeamUuid,
       dashboard,
     };
   }
