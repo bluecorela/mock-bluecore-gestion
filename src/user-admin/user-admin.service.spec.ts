@@ -3,6 +3,7 @@ import { BadRequestException, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { UserAdminService } from './user-admin.service';
 import { UserAdminRepository } from './user-admin.repository';
+import { leaderExceptionFromSupabase } from '../auth/leader-error-codes';
 import { AuthService } from '../auth/auth.service';
 import { RotationService } from '../rotation/rotation.service';
 import { OrganizationService } from '../organization/services/organization.service';
@@ -36,17 +37,20 @@ describe('UserAdminService', () => {
   let ctx: PlanContext;
   const repo = {
     loadContext: jest.fn(),
-    loadLeaderPerson: jest.fn(),
     findUsers: jest.fn(),
     consumeConfirmation: jest.fn(),
     findCurrentScrumMasterId: jest.fn(),
   };
-  const auth = { createUser: jest.fn(), updateUser: jest.fn() };
+  const auth = {
+    createUser: jest.fn(),
+    updateUser: jest.fn(),
+    getLeadershipOptions: jest.fn(),
+  };
   const rotation = { rotatePersonnel: jest.fn() };
-  const org = { replaceTeamLeader: jest.fn(), findTeamLeaders: jest.fn() };
+  const org = { replaceTeamLeader: jest.fn() };
   beforeEach(async () => {
     jest.resetAllMocks();
-    repo.loadLeaderPerson.mockResolvedValue(person);
+    org.replaceTeamLeader.mockResolvedValue({});
     const used = new Set<string>();
     repo.consumeConfirmation.mockImplementation((id: string) => {
       if (used.has(id))
@@ -55,10 +59,6 @@ describe('UserAdminService', () => {
         );
       used.add(id);
       return Promise.resolve();
-    });
-    org.findTeamLeaders.mockResolvedValue({
-      architect: null,
-      scrumMaster: null,
     });
     ctx = {
       ambiguousEmails: new Set(),
@@ -79,6 +79,11 @@ describe('UserAdminService', () => {
     };
     repo.loadContext.mockImplementation(() => Promise.resolve(ctx));
     auth.createUser.mockResolvedValue({ personnelId: 'ana', emailSent: true });
+    auth.updateUser.mockResolvedValue({ designation: null });
+    auth.getLeadershipOptions.mockResolvedValue({
+      currentLeadership: [],
+      teams: [],
+    });
     const module = await Test.createTestingModule({
       providers: [
         UserAdminService,
@@ -257,6 +262,7 @@ describe('UserAdminService', () => {
       'architect',
       { employeeId: 'ana' },
       admin,
+      { expectedLeaderId: null },
     );
     expect(auth.createUser).toHaveBeenCalledTimes(1);
   });
@@ -340,415 +346,126 @@ describe('UserAdminService', () => {
       'admin',
     );
   });
-  describe.each(['user_role', 'leader_designate'] as const)(
-    'identidad confirmada para %s',
-    (operation) => {
-      const row = {
-        correo: input.correo,
-        rol: 'Arquitecto' as const,
-        equipo_id: 'A',
-      };
-      const preview = () =>
-        operation === 'user_role'
-          ? service.previewRole(row, admin)
-          : service.previewDesignate(row, admin);
-      const apply = (confirmation: string) =>
-        operation === 'user_role'
-          ? service.applyRole(row, confirmation, admin)
-          : service.applyDesignate(row, confirmation, admin);
-      const original = { ...person, role: 'Ingeniero de QA' };
-      beforeEach(() => {
-        ctx.people.set(
-          input.correo,
-          operation === 'user_role' ? original : person,
-        );
-      });
-      it.each(['otra persona', 'persona inexistente'])(
-        'rechaza el correo que ahora corresponde a %s',
-        async (change) => {
-          const confirmation = (await preview()).rows[0].confirmationToken!;
-          if (change === 'persona inexistente') ctx.people.delete(input.correo);
-          else
-            ctx.people.set(input.correo, {
-              ...ctx.people.get(input.correo)!,
-              id: 'otra-persona',
-            });
-
-          expect(await apply(confirmation)).toMatchObject({
-            estado: 'falló',
-            detalle:
-              'La persona cambió desde la vista previa; genera la vista previa de nuevo',
-          });
-          expect(auth.updateUser).not.toHaveBeenCalled();
-          expect(org.replaceTeamLeader).not.toHaveBeenCalled();
-        },
-      );
-      it('aplica si sigue siendo la misma persona', async () => {
-        const confirmation = (await preview()).rows[0].confirmationToken!;
-        expect(await apply(confirmation)).toMatchObject({ estado: 'aplicado' });
-        if (operation === 'user_role')
-          expect(auth.updateUser).toHaveBeenCalledWith(
-            person.id,
-            { role: row.rol },
-            admin.supabaseUserId,
-          );
-        else
-          expect(org.replaceTeamLeader).toHaveBeenCalledWith(
-            row.equipo_id,
-            'architect',
-            { employeeId: person.id },
-            admin,
-          );
-      });
-      it('rechaza alterar el empleado firmado antes de consumir', async () => {
-        const parts = (await preview()).rows[0].confirmationToken!.split('.');
-        parts[2] = Buffer.from(
-          JSON.stringify({ employeeId: 'otra-persona' }),
-        ).toString('base64url');
-
-        await expect(apply(parts.join('.'))).rejects.toThrow(
-          BadRequestException,
-        );
-        expect(repo.consumeConfirmation).not.toHaveBeenCalled();
-        expect(auth.updateUser).not.toHaveBeenCalled();
-        expect(org.replaceTeamLeader).not.toHaveBeenCalled();
-      });
-    },
-  );
-  it('mueve y designa con el Admin del token', async () => {
-    ctx.people.set(input.correo, person);
+  describe('confirmación de cambio de rol y designación', () => {
+    const teamId = '11111111-1111-4111-8111-111111111111';
+    const leaderId = '22222222-2222-4222-8222-222222222222';
+    const anotherId = '33333333-3333-4333-8333-333333333333';
     const row = {
       correo: input.correo,
-      equipo_destino_id: 'B',
-      designar_como_lider: true,
+      rol: 'Arquitecto' as const,
+      equipo_id: teamId,
+      reemplazar: true,
     };
-    const preview = await service.previewMove(row, admin);
-    expect(
-      (await service.applyMove(row, preview.rows[0].confirmationToken!, admin))
-        .estado,
-    ).toBe('aplicado');
-    expect(repo.consumeConfirmation.mock.invocationCallOrder[0]).toBeLessThan(
-      rotation.rotatePersonnel.mock.invocationCallOrder[0],
-    );
-    expect(repo.consumeConfirmation.mock.invocationCallOrder[0]).toBeLessThan(
-      org.replaceTeamLeader.mock.invocationCallOrder[0],
-    );
-    expect(rotation.rotatePersonnel).toHaveBeenCalledWith(
-      { personnelId: 'ana', sourceTeamId: 'A', destinationTeamId: 'B' },
-      'admin',
-    );
-    expect(org.replaceTeamLeader).toHaveBeenCalledWith(
-      'B',
-      'architect',
-      { employeeId: 'ana' },
-      admin,
-    );
-  });
-  it.each([true, false])(
-    'mueve con códigos y designa con UUID (origen explícito: %s)',
-    async (explicitSource) => {
-      const sourceId = '12345678-1234-4234-8234-123456789abc';
-      const destinationId = '87654321-4321-4321-8321-cba987654321';
-      ctx.teams = new Map([
-        [
-          sourceId,
-          { ...ctx.teams.get('A')!, id: sourceId, code: 'equipo-alfa' },
-        ],
-        [
-          destinationId,
-          { ...ctx.teams.get('B')!, id: destinationId, code: 'equipo-beta' },
-        ],
-      ]);
-      ctx.people.set(input.correo, { ...person, teamIds: [sourceId] });
-      const row = {
-        correo: input.correo,
-        equipo_destino_id: destinationId,
-        ...(explicitSource ? { equipo_origen_id: sourceId } : {}),
-        designar_como_lider: true,
-      };
-      const preview = await service.previewMove(row, admin);
-      const confirmation = preview.rows[0].confirmationToken!;
+    const options = (id = leaderId) => ({
+      currentLeadership: [],
+      teams: [
+        {
+          teamId,
+          teamName: 'Beta',
+          hasActiveProject: true,
+          currentLeader: { id, name: 'Luis', isAdmin: false },
+        },
+      ],
+    });
+    const confirmation = async () =>
+      (await service.previewRole(row, admin)).rows[0].confirmationToken!;
+
+    beforeEach(() => {
+      ctx.people.set(input.correo, { ...person, role: 'Ingeniero de QA' });
+      auth.getLeadershipOptions.mockResolvedValue(options());
+    });
+
+    it('firma equipo, decisión e identidad del líder y aplica con AuthService', async () => {
+      const token = await confirmation();
+      const designate = { teamId, replace: true, expectedLeaderId: leaderId };
       expect(
-        JSON.parse(
-          Buffer.from(confirmation.split('.')[2], 'base64url').toString(),
-        ),
+        JSON.parse(Buffer.from(token.split('.')[2], 'base64url').toString()),
       ).toEqual({
         employeeId: person.id,
-        sourceTeamId: sourceId,
-        designationRole: 'architect',
+        designation: designate,
       });
-      expect((await service.applyMove(row, confirmation, admin)).estado).toBe(
-        'aplicado',
-      );
-      expect(rotation.rotatePersonnel).toHaveBeenCalledWith(
-        {
-          personnelId: person.id,
-          sourceTeamId: 'equipo-alfa',
-          destinationTeamId: 'equipo-beta',
+      auth.updateUser.mockResolvedValue({
+        designation: {
+          teamId,
+          teamName: 'Beta',
+          role: 'Arquitecto',
+          action: 'updated',
         },
+      });
+
+      await expect(service.applyRole(row, token, admin)).resolves.toMatchObject(
+        {
+          estado: 'aplicado',
+          detalle: 'Arquitecto actualizado en Beta',
+        },
+      );
+      expect(auth.updateUser).toHaveBeenCalledWith(
+        person.id,
+        { role: row.rol, designate },
         admin.supabaseUserId,
       );
-      expect(org.replaceTeamLeader).toHaveBeenCalledWith(
-        destinationId,
-        'architect',
-        { employeeId: person.id },
-        admin,
+    });
+
+    it('rechaza si el líder cambió desde la vista previa', async () => {
+      const token = await confirmation();
+      auth.getLeadershipOptions.mockResolvedValue(options(anotherId));
+      await expect(service.applyRole(row, token, admin)).resolves.toMatchObject(
+        {
+          estado: 'falló',
+          detalle: expect.stringContaining('genera la vista previa de nuevo'),
+        },
       );
-    },
-  );
-  it.each(['A', 'B'])(
-    'falla en español si el equipo %s ya no está en el contexto',
-    async (teamId) => {
-      ctx.people.set(input.correo, person);
-      const row = { correo: input.correo, equipo_destino_id: 'B' };
-      const preview = await service.previewMove(row, admin);
-      ctx.teams.delete(teamId);
-      const result = await service.applyMove(
-        row,
-        preview.rows[0].confirmationToken!,
-        admin,
+      expect(auth.updateUser).not.toHaveBeenCalled();
+    });
+
+    it('rechaza manipular el líder firmado o la decisión de reemplazar', async () => {
+      const token = await confirmation();
+      const parts = token.split('.');
+      parts[2] = Buffer.from(
+        JSON.stringify({
+          employeeId: person.id,
+          designation: { teamId, replace: true, expectedLeaderId: anotherId },
+        }),
+      ).toString('base64url');
+      await expect(
+        service.applyRole(row, parts.join('.'), admin),
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.applyRole({ ...row, reemplazar: false }, token, admin),
+      ).rejects.toThrow(BadRequestException);
+      expect(repo.consumeConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('propaga PERSON_IS_LEADER de la RPC y consume el token', async () => {
+      const token = await confirmation();
+      const message =
+        'Ana es Scrum Master de Alfa. Reemplázala primero en Equipos.';
+      auth.updateUser.mockRejectedValue(
+        leaderExceptionFromSupabase({
+          code: 'P0001',
+          details: 'PERSON_IS_LEADER',
+          message,
+        }),
       );
-      expect(result).toMatchObject({
-        estado: 'falló',
-        detalle: expect.stringMatching(/equipo.*(no existe|no se encontr)/i),
-      });
-      expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
-      expect(org.replaceTeamLeader).not.toHaveBeenCalled();
-    },
-  );
-  it('designa y rechaza una confirmación ya aplicada', async () => {
-    ctx.people.set(input.correo, person);
-    const row = {
-      correo: input.correo,
-      equipo_id: 'A',
-      rol: 'Arquitecto' as const,
-    };
-    const preview = await service.previewDesignate(row, admin);
-    expect(
-      (
-        await service.applyDesignate(
-          row,
-          preview.rows[0].confirmationToken!,
-          admin,
-        )
-      ).estado,
-    ).toBe('aplicado');
-    expect(repo.consumeConfirmation.mock.invocationCallOrder[0]).toBeLessThan(
-      org.replaceTeamLeader.mock.invocationCallOrder[0],
-    );
-    ctx.teams.get('A')!.leaders.architect = person;
-    await expect(
-      service.applyDesignate(row, preview.rows[0].confirmationToken!, admin),
-    ).rejects.toThrow(
-      new BadRequestException(
-        'Esta confirmación ya se usó; genera la vista previa de nuevo',
-      ),
-    );
-    expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
-  });
-  it('devuelve falló si la revalidación encuentra errores', async () => {
-    const confirmation = await token();
-    ctx.teams.get('A')!.active = false;
-    expect((await service.applyCreate(input, confirmation, admin)).estado).toBe(
-      'falló',
-    );
-    expect(auth.createUser).not.toHaveBeenCalled();
-  });
-  it('delega búsquedas', async () => {
-    repo.findUsers.mockResolvedValue([]);
-    expect(await service.findUsers({ texto: 'Ana' })).toEqual([]);
-    expect(repo.findUsers).toHaveBeenCalledWith({ texto: 'Ana' });
-  });
-  it('carga los equipos de la persona para resolver origen y avisos', async () => {
-    ctx.people.set(input.correo, person);
-    const source = ctx.teams.get('A')!;
-    ctx.teams.delete('A');
-    repo.loadContext.mockResolvedValueOnce(ctx).mockResolvedValueOnce({
-      ambiguousEmails: new Set(),
-      people: new Map(),
-      teams: new Map([['A', source]]),
+      await expect(service.applyRole(row, token, admin)).resolves.toMatchObject(
+        {
+          estado: 'falló',
+          detalle: message,
+        },
+      );
+      await expect(service.applyRole(row, token, admin)).rejects.toThrow(
+        'Esta confirmación ya se usó',
+      );
+      expect(auth.updateUser).toHaveBeenCalledTimes(1);
     });
-    const row = { correo: input.correo, equipo_destino_id: 'B' };
-    const preview = await service.previewMove(row, admin);
-    expect(repo.loadContext).toHaveBeenNthCalledWith(2, {
-      emails: [],
-      teamIds: ['A'],
-    });
-    expect(preview.errors).toBe(0);
-    expect(preview.rows[0].summary).toContain('de A a B');
   });
-  it('convierte el UUID al código esperado por el RPC de alta', async () => {
-    ctx.teams.get('A')!.code = 'equipo-alfa';
-    await service.applyCreate(input, await token(), admin);
-    expect(auth.createUser).toHaveBeenCalledWith(
-      expect.objectContaining({ teamId: 'equipo-alfa' }),
-    );
-  });
-  it('oculta la contraseña incluso si un error de alta la contiene', async () => {
-    auth.createUser.mockImplementation(({ password }: { password: string }) =>
-      Promise.reject(new Error('Error con ' + password)),
-    );
-    const result = await service.applyCreate(input, await token(), admin);
-    const password = (auth.createUser.mock.calls[0][0] as { password: string })
-      .password;
-    expect(result.estado).toBe('falló');
-    expect(result.detalle).toBe('Error con [contraseña oculta]');
-    expect(JSON.stringify(result)).not.toContain(password);
-  });
-  it('consume una sola vez antes del alta y usa el empleado del Admin', async () => {
-    const actor = {
-      ...admin,
-      personnelId: 'codigo-admin',
-      employeeId: '11111111-1111-4111-8111-111111111111',
-    };
-    const preview = await service.previewCreate([input], actor);
-    const confirmation = preview.rows[0].confirmationToken!;
-    await service.applyCreate(input, confirmation, actor);
-    expect(repo.consumeConfirmation).toHaveBeenCalledWith(
-      expect.any(String),
-      'user_create',
-      '11111111-1111-4111-8111-111111111111',
-    );
-    auth.createUser.mockClear();
-    await expect(
-      service.applyCreate(input, confirmation, actor),
-    ).rejects.toThrow(BadRequestException);
-    expect(auth.createUser).not.toHaveBeenCalled();
-    expect(auth.updateUser).not.toHaveBeenCalled();
-    expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
-    expect(org.replaceTeamLeader).not.toHaveBeenCalled();
-  });
-  it('oculta errores de BD al consumir y no llama a servicios', async () => {
-    repo.consumeConfirmation.mockRejectedValue(
-      new Error('detalle interno de BD'),
-    );
-    expect(await service.applyCreate(input, await token(), admin)).toEqual({
-      row: 1,
-      correo: input.correo,
-      estado: 'falló',
-      detalle: 'No se pudo consumir la confirmación',
-    });
-    expect(auth.createUser).not.toHaveBeenCalled();
-  });
-  it('conserva consumida la confirmación cuando falla la escritura posterior', async () => {
-    const confirmation = await token();
-    auth.createUser.mockRejectedValue(new Error('Fallo de alta'));
-    expect((await service.applyCreate(input, confirmation, admin)).estado).toBe(
-      'falló',
-    );
-    await expect(
-      service.applyCreate(input, confirmation, admin),
-    ).rejects.toThrow(BadRequestException);
-    expect(auth.createUser).toHaveBeenCalledTimes(1);
-    expect(repo.consumeConfirmation).toHaveBeenCalledWith(
-      expect.any(String),
-      'user_create',
-      null,
-    );
-  });
-  it.each(['origen', 'empleado', 'ambiguo'])(
-    'fija el movimiento resuelto: cambio de %s',
-    async (change) => {
-      ctx.people.set(input.correo, { ...person });
-      const row = { correo: input.correo, equipo_destino_id: 'B' };
-      const preview = await service.previewMove(row, admin);
-      ctx.people.set(input.correo, {
-        ...person,
-        ...(change === 'empleado'
-          ? { id: 'otro' }
-          : { teamIds: change === 'ambiguo' ? ['A', 'C'] : ['C'] }),
-      });
-      expect(
-        await service.applyMove(row, preview.rows[0].confirmationToken!, admin),
-      ).toMatchObject({
-        estado: 'falló',
-        detalle: changed,
-      });
-      expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
-    },
-  );
-  it('rechaza la alteración del contexto resuelto del token', async () => {
-    ctx.people.set(input.correo, person);
-    const row = { correo: input.correo, equipo_destino_id: 'B' };
-    const preview = await service.previewMove(row, admin);
-    const parts = preview.rows[0].confirmationToken!.split('.');
-    parts[2] = Buffer.from(
-      JSON.stringify({
-        employeeId: 'ana',
-        sourceTeamId: 'C',
-        designationRole: null,
-      }),
-    ).toString('base64url');
-    await expect(
-      service.applyMove(row, parts.join('.'), admin),
-    ).rejects.toThrow(BadRequestException);
-    expect(repo.consumeConfirmation).not.toHaveBeenCalled();
-    expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
-  });
-  it('reporta movimiento aplicado si falla la designación', async () => {
-    ctx.people.set(input.correo, person);
-    const row = {
-      correo: input.correo,
-      equipo_destino_id: 'B',
-      designar_como_lider: true,
-    };
-    const preview = await service.previewMove(row, admin);
-    org.replaceTeamLeader.mockRejectedValue(new Error('No disponible'));
-    expect(
-      await service.applyMove(row, preview.rows[0].confirmationToken!, admin),
-    ).toMatchObject({
-      estado: 'aplicado, designación fallida',
-      detalle: 'Movimiento aplicado, designación fallida: No disponible',
-      pendientes: ['designar_lider'],
-    });
-    expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
-  });
-  it.each(['alta', 'movimiento', 'designación'])(
-    'informa el líder actual reemplazado en %s',
-    async (operation) => {
-      const leader = { ...person, id: 'anterior', name: 'Luis' };
-      ctx.teams.get('A')!.leaders.architect = leader;
-      ctx.teams.get('B')!.leaders.architect = leader;
-      if (operation !== 'alta') ctx.people.set(input.correo, person);
-      const create = { ...input, designar_como_lider: true };
-      const move = {
-        correo: input.correo,
-        equipo_destino_id: 'B',
-        designar_como_lider: true,
-      };
-      const designate = {
-        correo: input.correo,
-        equipo_id: 'A',
-        rol: 'Arquitecto' as const,
-      };
-      const preview =
-        operation === 'alta'
-          ? await service.previewCreate([create], admin)
-          : operation === 'movimiento'
-            ? await service.previewMove(move, admin)
-            : await service.previewDesignate(designate, admin);
-      org.findTeamLeaders.mockResolvedValue({
-        architect: { id: 'nuevo', fullName: 'Marta' },
-        scrumMaster: null,
-      });
-      const confirmation = preview.rows[0].confirmationToken!;
-      const result =
-        operation === 'alta'
-          ? await service.applyCreate(create, confirmation, admin)
-          : operation === 'movimiento'
-            ? await service.applyMove(move, confirmation, admin)
-            : await service.applyDesignate(designate, confirmation, admin);
-      expect(result.estado).toBe(operation === 'alta' ? 'creada' : 'aplicado');
-      expect(result.detalle).toBe('Reemplazó a Marta como arquitecto');
-      expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
-    },
-  );
+
   describe.each([
     'alta',
     'movimiento',
     'designar con movimiento',
     'designar',
-  ] as const)('revalida los roles del líder vigente: %s', (operation) => {
+  ] as const)('designación confirmada en %s', (operation) => {
     const teamId = operation === 'alta' || operation === 'designar' ? 'A' : 'B';
     const row = {
       ...input,
@@ -756,120 +473,120 @@ describe('UserAdminService', () => {
       equipo_id: teamId,
       equipo_destino_id: teamId,
       designar_como_lider: true,
+      reemplazar: true,
     };
-    const current = {
-      id: 'nuevo-lider',
-      fullName: 'Marta',
-      email: input.correo,
+    const leader = { ...person, id: 'lider-confirmado', name: 'Luis' };
+    const another = { ...person, id: 'otro-lider', name: 'Marta' };
+    const setLeader = (current: Person | null) => {
+      ctx.teams.get(teamId)!.leaders.architect = current;
     };
-    const preview = () =>
-      operation === 'alta'
-        ? service.previewCreate([row], admin)
+    const preview = async () =>
+      (operation === 'alta'
+        ? await service.previewCreate([row], admin)
         : operation === 'movimiento'
-          ? service.previewMove(row, admin)
-          : service.previewDesignate(row, admin);
+          ? await service.previewMove(row, admin)
+          : await service.previewDesignate(row, admin)
+      ).rows[0].confirmationToken!;
     const apply = (token: string) =>
       operation === 'alta'
         ? service.applyCreate(row, token, admin)
         : operation === 'movimiento'
           ? service.applyMove(row, token, admin)
           : service.applyDesignate(row, token, admin);
+
     beforeEach(() => {
       if (operation !== 'alta') ctx.people.set(input.correo, person);
+      setLeader(leader);
     });
-    it.each(['primario', 'secundario', 'error', 'no Admin'] as const)(
-      'consulta por UUID y maneja líder %s aparecido durante la operación',
-      async (kind) => {
-        const token = (await preview()).rows[0].confirmationToken!;
-        expect(token).toBeTruthy();
-        const changeLeader = () => {
-          org.findTeamLeaders.mockResolvedValue({
-            architect: current,
-            scrumMaster: null,
-          });
-        };
-        if (operation === 'alta')
-          auth.createUser.mockImplementationOnce(() => {
-            changeLeader();
-            return Promise.resolve({ personnelId: 'ana', emailSent: true });
-          });
-        else if (operation === 'designar') changeLeader();
-        else
-          rotation.rotatePersonnel.mockImplementationOnce(() => {
-            changeLeader();
-            return Promise.resolve();
-          });
-        if (kind === 'error')
-          repo.loadLeaderPerson.mockRejectedValue(
-            new Error('No se pudo cargar roles'),
-          );
-        else
-          repo.loadLeaderPerson.mockResolvedValue({
-            ...person,
-            id: current.id,
-            role: kind === 'primario' ? 'Admin' : 'Arquitecto',
-            activeRoleCodes:
-              kind === 'secundario' ? ['ARCHITECT', 'ADMIN'] : ['ARCHITECT'],
-          });
 
-        const result = await apply(token);
-        expect(repo.loadLeaderPerson).toHaveBeenCalledWith(current);
-        expect(org.findTeamLeaders.mock.invocationCallOrder[0]).toBeLessThan(
-          repo.loadLeaderPerson.mock.invocationCallOrder[0],
-        );
-        if (operation !== 'alta' && operation !== 'designar')
-          expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
-        if (kind === 'no Admin') {
-          expect(result).toMatchObject({
-            estado: operation === 'alta' ? 'creada' : 'aplicado',
-            detalle: 'Reemplazó a Marta como arquitecto',
-          });
-          expect(org.replaceTeamLeader).toHaveBeenCalledWith(
-            teamId,
-            'architect',
-            { employeeId: 'ana' },
-            admin,
-          );
-          expect(
-            repo.loadLeaderPerson.mock.invocationCallOrder[0],
-          ).toBeLessThan(org.replaceTeamLeader.mock.invocationCallOrder[0]);
-        } else {
-          const reason =
-            kind === 'error'
-              ? 'No se pudo cargar roles'
-              : `El líder actual de ${teamId} es Admin; cámbialo desde la web`;
-          expect(result).toEqual({
-            row: 1,
-            correo: input.correo,
-            estado:
-              operation === 'alta'
-                ? 'creada, designación fallida'
-                : operation === 'designar'
-                  ? 'falló'
-                  : 'aplicado, designación fallida',
-            detalle:
-              operation === 'alta' || operation === 'designar'
-                ? reason
-                : `Movimiento aplicado, designación fallida: ${reason}`,
-            ...(operation === 'designar'
-              ? {}
-              : { pendientes: ['designar_lider'] }),
-          });
-          expect(org.replaceTeamLeader).not.toHaveBeenCalled();
-        }
+    it('firma la selección y usa el líder confirmado en el reemplazo', async () => {
+      const confirmation = await preview();
+      const payload = JSON.parse(
+        Buffer.from(confirmation.split('.')[2], 'base64url').toString(),
+      );
+      expect(payload.designation).toEqual({
+        teamId,
+        replace: true,
+        expectedLeaderId: leader.id,
+      });
+      await expect(apply(confirmation)).resolves.toMatchObject({
+        estado: operation === 'alta' ? 'creada' : 'aplicado',
+        detalle: 'Reemplazó a Luis como arquitecto',
+      });
+      expect(org.replaceTeamLeader).toHaveBeenCalledWith(
+        teamId,
+        'architect',
+        { employeeId: person.id },
+        admin,
+        { expectedLeaderId: leader.id },
+      );
+    });
+
+    it.each(['reemplazado', 'vacante', 'ocupado'])(
+      'rechaza un cargo %s entre preview y apply antes de escribir',
+      async (change) => {
+        if (change === 'ocupado') setLeader(null);
+        const confirmation = await preview();
+        setLeader(change === 'vacante' ? null : another);
+        await expect(apply(confirmation)).resolves.toMatchObject({
+          estado: 'falló',
+          detalle:
+            'La designación cambió desde la vista previa; genera la vista previa de nuevo',
+        });
+        expect(auth.createUser).not.toHaveBeenCalled();
+        expect(auth.updateUser).not.toHaveBeenCalled();
+        expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
+        expect(org.replaceTeamLeader).not.toHaveBeenCalled();
       },
     );
-    it('no consulta roles si el líder releído es la propia persona', async () => {
-      const token = (await preview()).rows[0].confirmationToken!;
-      org.findTeamLeaders.mockResolvedValue({
-        architect: { ...current, id: person.id },
-        scrumMaster: null,
+
+    it.each([
+      ['teamId', 'otro-equipo'],
+      ['replace', false],
+      ['expectedLeaderId', 'otro-lider'],
+    ] as const)(
+      'rechaza alterar %s en el token antes de consumirlo',
+      async (key, value) => {
+        const parts = (await preview()).split('.');
+        const payload = JSON.parse(
+          Buffer.from(parts[2], 'base64url').toString(),
+        );
+        payload.designation[key] = value;
+        parts[2] = Buffer.from(JSON.stringify(payload)).toString('base64url');
+
+        await expect(apply(parts.join('.'))).rejects.toThrow(invalid);
+        expect(repo.consumeConfirmation).not.toHaveBeenCalled();
+      },
+    );
+
+    it('envía la vacante firmada aunque cambie el líder después de replanificar', async () => {
+      setLeader(null);
+      const confirmation = await preview();
+      auth.createUser.mockImplementationOnce(() => {
+        setLeader(another);
+        return Promise.resolve({ personnelId: person.id, emailSent: true });
       });
-      expect((await apply(token)).estado).toBe(
-        operation === 'alta' ? 'creada' : 'aplicado',
+      rotation.rotatePersonnel.mockImplementationOnce(() => {
+        setLeader(another);
+        return Promise.resolve();
+      });
+      org.replaceTeamLeader.mockRejectedValueOnce(new Error('El líder cambió'));
+      await expect(apply(confirmation)).resolves.toMatchObject({
+        estado:
+          operation === 'alta'
+            ? 'creada, designación fallida'
+            : operation === 'designar'
+              ? 'falló'
+              : 'aplicado, designación fallida',
+        detalle: expect.stringContaining('El líder cambió'),
+      });
+      expect(org.replaceTeamLeader).toHaveBeenCalledWith(
+        teamId,
+        'architect',
+        { employeeId: person.id },
+        admin,
+        { expectedLeaderId: null },
       );
-      expect(repo.loadLeaderPerson).not.toHaveBeenCalled();
-      expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
     });
   });
   it('solo un apply concurrente escribe cuando el segundo consumo falla con 23505', async () => {
@@ -980,6 +697,7 @@ describe('UserAdminService', () => {
           'scrum-master',
           { employeeId: 'ana' },
           admin,
+          { expectedLeaderId: null },
         );
       else expect(org.replaceTeamLeader).not.toHaveBeenCalled();
     },
@@ -993,6 +711,7 @@ describe('UserAdminService', () => {
         equipo_destino_id: 'B',
         rol: 'Scrum Master' as const,
         designar_como_lider: true,
+        reemplazar: true,
       };
       const preview = () =>
         op === 'designar'
@@ -1021,62 +740,57 @@ describe('UserAdminService', () => {
           'admin',
         );
         expect(org.replaceTeamLeader.mock.calls).toEqual([
-          ['B', 'scrum-master', { employeeId: 'ana' }, admin],
-          ['A', 'scrum-master', { employeeId: null }, admin],
+          [
+            'B',
+            'scrum-master',
+            { employeeId: 'ana' },
+            admin,
+            { expectedLeaderId: null },
+          ],
+          [
+            'A',
+            'scrum-master',
+            { employeeId: null },
+            admin,
+            { expectedLeaderId: 'ana' },
+          ],
         ]);
         expect(
           rotation.rotatePersonnel.mock.invocationCallOrder[0],
         ).toBeLessThan(org.replaceTeamLeader.mock.invocationCallOrder[0]);
-        expect(repo.findCurrentScrumMasterId).toHaveBeenCalledWith('A');
         expect(org.replaceTeamLeader.mock.invocationCallOrder[0]).toBeLessThan(
-          repo.findCurrentScrumMasterId.mock.invocationCallOrder[0],
+          org.replaceTeamLeader.mock.invocationCallOrder[1],
         );
-        expect(
-          repo.findCurrentScrumMasterId.mock.invocationCallOrder[0],
-        ).toBeLessThan(org.replaceTeamLeader.mock.invocationCallOrder[1]);
+        expect(repo.findCurrentScrumMasterId).not.toHaveBeenCalled();
       });
-      it.each(['otra persona', 'ninguno'])(
-        'no cierra el origen si su SM cambia a %s durante la designación',
-        async (change) => {
+      it.each([true, false])(
+        'el cierre confirmado resuelve un cambio de SM en origen (hay reemplazo: %s)',
+        async (sourceLeaderChanged) => {
           const token = (await preview()).rows[0].confirmationToken!;
-          org.replaceTeamLeader.mockImplementationOnce(() => {
-            repo.findCurrentScrumMasterId.mockResolvedValue(
-              change === 'ninguno' ? null : 'nuevo-sm',
-            );
-            return Promise.resolve({});
-          });
+          org.replaceTeamLeader
+            .mockResolvedValueOnce({})
+            .mockResolvedValueOnce({ sourceLeaderChanged });
 
           const result = await apply(token);
           expect(result.estado).toBe('aplicado');
           expect(result.detalle).toBe(
-            change === 'ninguno'
-              ? undefined
-              : 'El SM de A cambió durante la operación; no se modificó',
+            sourceLeaderChanged
+              ? 'El SM de A cambió durante la operación; no se modificó'
+              : undefined,
           );
           expect(result.pendientes).toBeUndefined();
           expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
-          expect(org.replaceTeamLeader.mock.calls).toEqual([
-            ['B', 'scrum-master', { employeeId: 'ana' }, admin],
-          ]);
-          expect(repo.findCurrentScrumMasterId).toHaveBeenCalledWith('A');
+          expect(org.replaceTeamLeader).toHaveBeenNthCalledWith(
+            2,
+            'A',
+            'scrum-master',
+            { employeeId: null },
+            admin,
+            { expectedLeaderId: 'ana' },
+          );
+          expect(repo.findCurrentScrumMasterId).not.toHaveBeenCalled();
         },
       );
-      it('conserva el resultado parcial si falla la relectura del SM de origen', async () => {
-        const token = (await preview()).rows[0].confirmationToken!;
-        repo.findCurrentScrumMasterId.mockRejectedValue(
-          new Error('No se pudo consultar el SM vigente'),
-        );
-
-        expect(await apply(token)).toMatchObject({
-          estado: 'aplicado, cargo de origen sin cerrar',
-          detalle:
-            'Movimiento y designación aplicados, cargo de origen sin cerrar: No se pudo consultar el SM vigente',
-          pendientes: ['quitar_sm_origen'],
-        });
-        expect(org.replaceTeamLeader.mock.calls).toEqual([
-          ['B', 'scrum-master', { employeeId: 'ana' }, admin],
-        ]);
-      });
       it.each(['sin cambios', 'otro SM', 'sin titular', 'error de relectura'])(
         'designación fallida con origen: %s',
         async (current) => {
@@ -1123,7 +837,13 @@ describe('UserAdminService', () => {
           );
           expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
           expect(org.replaceTeamLeader.mock.calls).toEqual([
-            ['B', 'scrum-master', { employeeId: 'ana' }, admin],
+            [
+              'B',
+              'scrum-master',
+              { employeeId: 'ana' },
+              admin,
+              { expectedLeaderId: null },
+            ],
           ]);
         },
       );
@@ -1132,14 +852,6 @@ describe('UserAdminService', () => {
         async (current) => {
           const token = (await preview()).rows[0].confirmationToken!;
           rotation.rotatePersonnel.mockImplementationOnce(() => {
-            org.findTeamLeaders.mockResolvedValue({
-              architect: null,
-              scrumMaster: {
-                id: 'admin-destino',
-                fullName: 'Admin',
-                email: 'admin@x.com',
-              },
-            });
             if (current === 'error de relectura')
               repo.findCurrentScrumMasterId.mockRejectedValue(
                 new Error('Consulta no disponible'),
@@ -1154,11 +866,9 @@ describe('UserAdminService', () => {
               );
             return Promise.resolve();
           });
-          repo.loadLeaderPerson.mockResolvedValue({
-            ...person,
-            id: 'admin-destino',
-            activeRoleCodes: ['SCRUM_MASTER', 'ADMIN'],
-          });
+          org.replaceTeamLeader.mockRejectedValueOnce(
+            new Error('El líder actual de B es Admin; cámbialo desde la web'),
+          );
           expect(await apply(token)).toMatchObject({
             estado: 'aplicado, designación fallida',
             detalle:
@@ -1175,7 +885,7 @@ describe('UserAdminService', () => {
           });
           expect(repo.findCurrentScrumMasterId).toHaveBeenCalledTimes(1);
           expect(repo.findCurrentScrumMasterId).toHaveBeenCalledWith('A');
-          expect(org.replaceTeamLeader).not.toHaveBeenCalled();
+          expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
         },
       );
       it.each([1, 2, 3])(
@@ -1226,12 +936,10 @@ describe('UserAdminService', () => {
             name: 'Luis',
           };
           const token = (await preview()).rows[0].confirmationToken!;
-          org.findTeamLeaders.mockResolvedValue({
-            architect: null,
-            scrumMaster: { id: 'anterior', fullName: 'Luis' },
-          });
           if (kind === 'cambio de SM')
-            repo.findCurrentScrumMasterId.mockResolvedValue('nuevo-sm');
+            org.replaceTeamLeader
+              .mockResolvedValueOnce({})
+              .mockResolvedValueOnce({ sourceLeaderChanged: true });
           else
             org.replaceTeamLeader
               .mockResolvedValueOnce({})

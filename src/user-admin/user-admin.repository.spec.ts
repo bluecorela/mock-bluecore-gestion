@@ -10,6 +10,7 @@ function query(data: unknown[] = [], error: unknown = null) {
     insert: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     filter: jest.fn().mockReturnThis(),
+    not: jest.fn().mockReturnThis(),
     is: jest.fn().mockReturnThis(),
     in: jest.fn().mockReturnThis(),
     eq: jest.fn().mockReturnThis(),
@@ -69,49 +70,6 @@ describe('UserAdminRepository', () => {
       ],
     }).compile();
     repo = module.get(UserAdminRepository);
-  });
-
-  it('relee roles vigentes del líder por UUID, incluso con correo coincidente', async () => {
-    const leader = {
-      id: 'lider',
-      employeeCode: null,
-      fullName: 'Luis',
-      email: employee.email,
-    };
-    tables.employee_roles = query([
-      { ...role, employee_id: leader.id },
-      { employee_id: leader.id, roles: { code: 'ADMIN', name: 'Admin' } },
-    ]);
-    expect(await repo.loadLeaderPerson(leader)).toMatchObject({
-      id: 'lider',
-      role: 'Arquitecto',
-      activeRoleCodes: ['ARCHITECT', 'ADMIN'],
-    });
-    expect(tables.employee_roles.in).toHaveBeenCalledWith('employee_id', [
-      'lider',
-    ]);
-    const today = new Date().toISOString().slice(0, 10);
-    expect(tables.employee_roles.lte).toHaveBeenCalledWith('started_at', today);
-    expect(tables.employee_roles.or).toHaveBeenCalledWith(
-      `ended_at.is.null,ended_at.gte.${today}`,
-    );
-    expect(tables.employee_roles.order).toHaveBeenCalledWith('is_primary', {
-      ascending: false,
-    });
-    expect(from).not.toHaveBeenCalledWith('employees');
-    expect(listUsers).not.toHaveBeenCalled();
-  });
-
-  it('propaga el error al consultar roles vigentes del líder', async () => {
-    tables.employee_roles = query([], { message: 'interno' });
-    await expect(
-      repo.loadLeaderPerson({
-        id: employee.id,
-        employeeCode: null,
-        fullName: employee.full_name,
-        email: employee.email,
-      }),
-    ).rejects.toThrow('No se pudo cargar roles');
   });
 
   it('normaliza correos y limita las lecturas a las personas y equipos pedidos', async () => {

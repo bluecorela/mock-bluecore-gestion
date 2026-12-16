@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { leaderExceptionFromSupabase } from '../../auth/leader-error-codes';
 import { SupabaseClient } from '../../supabase/supabase.client';
 import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
@@ -483,16 +484,27 @@ export class OrganizationRepository {
     roleCode: string,
     employeeId: string | null,
     createdBy: string,
+    confirmation?: { expectedLeaderId: string | null },
   ): Promise<ReplaceTeamLeaderResult> {
     const { data, error } = await this.supabaseClient
       .getV2Client()
-      .rpc('replace_team_leader', {
-        p_team_id: teamId,
-        p_role_code: roleCode,
-        p_employee_id: employeeId,
-        p_created_by: createdBy,
-      });
-    if (error) this.throwMutationError('líder de equipo', error);
+      .rpc(
+        confirmation ? 'replace_confirmed_team_leader' : 'replace_team_leader',
+        {
+          p_team_id: teamId,
+          p_role_code: roleCode,
+          p_employee_id: employeeId,
+          p_created_by: createdBy,
+          ...(confirmation
+            ? { p_expected_leader_id: confirmation.expectedLeaderId }
+            : {}),
+        },
+      );
+    if (error) {
+      const leaderError = leaderExceptionFromSupabase(error);
+      if (leaderError) throw leaderError;
+      this.throwMutationError('líder de equipo', error);
+    }
     return data as ReplaceTeamLeaderResult;
   }
 

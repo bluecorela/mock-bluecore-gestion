@@ -132,6 +132,7 @@ export class OrganizationService {
     role: string,
     input: ReplaceTeamLeaderDto,
     currentUser: AuthenticatedUser,
+    confirmation?: { expectedLeaderId: string | null },
   ): Promise<ReplaceTeamLeaderResult> {
     if (role !== 'architect' && role !== 'scrum-master') {
       throw new BadRequestException('El rol debe ser architect o scrum-master');
@@ -141,6 +142,7 @@ export class OrganizationService {
       role === 'architect' ? 'ARCHITECT' : 'SCRUM_MASTER',
       input.employeeId,
       currentUser.supabaseUserId,
+      ...(confirmation ? [confirmation] : []),
     );
   }
 

@@ -91,6 +91,7 @@ export interface ReplaceTeamLeaderResult {
   endedMemberships: number;
   createdMemberships: number;
   updatedPlannedSprints: number;
+  sourceLeaderChanged?: boolean;
 }
 
 export interface TeamOrganization {

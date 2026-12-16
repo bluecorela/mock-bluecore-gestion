@@ -1,3 +1,5 @@
+import type { LeadershipSelection } from '../auth/leadership.types';
+
 export type AssignableRole =
   | 'Arquitecto'
   | 'Scrum Master'
@@ -14,28 +16,34 @@ export interface CreateRow {
   rol: AssignableRole;
   equipo_id: string;
   designar_como_lider?: boolean;
+  reemplazar?: boolean;
 }
 export interface RoleRow {
   correo: string;
   rol: AssignableRole;
+  equipo_id?: string;
+  reemplazar?: boolean;
 }
 export interface MoveRow {
   correo: string;
   equipo_destino_id: string;
   equipo_origen_id?: string;
   designar_como_lider?: boolean;
+  reemplazar?: boolean;
 }
 export interface DesignateRow {
   equipo_origen_id?: string;
   correo: string;
   equipo_id: string;
   rol: 'Arquitecto' | 'Scrum Master';
+  reemplazar?: boolean;
 }
 export interface PlannedRow<T> {
   row: number;
   input: T;
   action: 'crear' | 'omitir' | 'cambiar_rol' | 'mover' | 'designar';
   noop: boolean;
+  resolvedDesignation?: LeadershipSelection;
   resolvedMove?: {
     employeeId: string;
     sourceTeamId: string | null;
@@ -66,6 +74,7 @@ export interface Person {
   name: string;
   email: string;
   role: string | null;
+  roleForChange?: string | null;
   teamIds: string[];
   onVacationOrCovering: boolean;
   authOnly: boolean;

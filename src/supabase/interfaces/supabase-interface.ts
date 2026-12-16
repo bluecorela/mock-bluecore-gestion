@@ -12,6 +12,7 @@ export interface MemberSummary {
 export interface Team {
   id: string;
   name: string;
+  uuid?: string;
 }
 
 export interface Personnel {

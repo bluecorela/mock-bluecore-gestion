@@ -24,6 +24,14 @@ import type { HISTORICAL_ROLE_CODES } from '../auth/auth.constants';
 import { sprintExceptionFromSupabase } from '../sprints/sprint-error-codes';
 import { MAX_SPRINT_DISPLAY_NUMBER } from '../sprints/sprint-number';
 
+import { leaderExceptionFromSupabase } from '../auth/leader-error-codes';
+import type {
+  LeadershipRole,
+  LeadershipOptions,
+  LeadershipSelection,
+  LeadershipDesignation,
+} from '../auth/leadership.types';
+
 interface RoleSummaryRow {
   id: string;
   code: string;
@@ -52,6 +60,19 @@ interface PersonnelRow {
   full_name: string;
   email: string | null;
   status: string;
+}
+
+interface PersonnelProfileCompensation {
+  employeeId: string;
+  version: string;
+  restoreProfile: {
+    fullName?: string;
+    email?: string | null;
+    status?: string;
+    terminatedAt?: string | null;
+    roleCode?: string | null;
+    expectedCurrentRoleCode?: string;
+  };
 }
 
 interface SprintMetricEmployeeRow {
@@ -284,7 +305,8 @@ export class SupabaseDataService {
         .select('employee_id,role_id,is_primary,started_at')
         .in('employee_id', ids)
         .is('ended_at', null)
-        .order('is_primary', { ascending: false }),
+        .order('is_primary', { ascending: false })
+        .order('started_at', { ascending: false }),
       database
         .from('team_memberships')
         .select('employee_id,team_id,started_at')
@@ -480,6 +502,130 @@ export class SupabaseDataService {
     data: UpdatePersonnelData,
     options: { allowHistoricalRoles?: boolean } = {},
   ) {
+    const { data: employeeId, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('update_employee_with_assignments', {
+        p_payload: this.personnelUpdatePayload(
+          personnelId,
+          data,
+          options.allowHistoricalRoles,
+        ),
+      });
+    if (error) throw error;
+    return this.getPersonnelById(String(employeeId));
+  }
+
+  async changePersonnelRole(
+    personnelId: string,
+    data: UpdatePersonnelData,
+    designate?: LeadershipSelection,
+  ) {
+    const { data: result, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('change_employee_role_with_leadership', {
+        p_payload: {
+          ...this.personnelUpdatePayload(personnelId, data),
+          designate,
+        },
+      });
+    if (error) throw leaderExceptionFromSupabase(error) ?? error;
+    const { employeeId, designation, version, restoreProfile, authProfile } =
+      result as PersonnelProfileCompensation & {
+        designation: LeadershipDesignation | null;
+        authProfile: Pick<Personnel, 'email' | 'name'> & {
+          status: NonNullable<Personnel['status']>;
+        };
+      };
+    let personnel: Personnel | null = null;
+    try {
+      personnel = await this.getPersonnelById(employeeId);
+    } catch {
+      // La relectura solo completa la respuesta, la RPC ya confirmó el cambio.
+    }
+    return {
+      personnel,
+      designation,
+      authProfile,
+      compensation: { employeeId, version, restoreProfile },
+    };
+  }
+
+  async restorePersonnelProfile(
+    compensation: PersonnelProfileCompensation,
+    restoreRole = true,
+  ): Promise<void> {
+    const { employeeId, version, restoreProfile } = compensation;
+    const { roleCode, expectedCurrentRoleCode, ...authFields } = restoreProfile;
+    if (
+      (!restoreRole || roleCode === undefined) &&
+      !Object.keys(authFields).length
+    )
+      return;
+
+    const { error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('change_employee_role_with_leadership', {
+        p_payload: {
+          ...authFields,
+          ...(restoreRole && roleCode !== undefined
+            ? { roleCode, expectedCurrentRoleCode }
+            : {}),
+          employeeId,
+          expectedVersion: version,
+          allowHistoricalRoles: true,
+        },
+      });
+    if (error) throw leaderExceptionFromSupabase(error) ?? error;
+  }
+
+  async findLeadershipOptions(
+    personnelId: string,
+    role: LeadershipRole | null,
+    includeTeam?: string,
+  ): Promise<LeadershipOptions | null> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('get_employee_leadership_options', {
+        p_employee_identifier: personnelId,
+        p_role_code:
+          role === 'Arquitecto'
+            ? 'ARCHITECT'
+            : role === 'Scrum Master'
+              ? 'SCRUM_MASTER'
+              : null,
+        p_include_team: includeTeam ?? null,
+      });
+    if (error)
+      throw new BadRequestException(
+        'No se pudieron consultar las opciones de designación',
+      );
+    return data as LeadershipOptions | null;
+  }
+
+  private personnelUpdatePayload(
+    personnelId: string,
+    data: UpdatePersonnelData,
+    allowHistoricalRoles = false,
+  ) {
+    const payload: Record<string, unknown> = { employeeId: personnelId };
+    if (data.name !== undefined) payload.fullName = data.name;
+    if (data.email !== undefined) payload.email = data.email;
+    if (data.status !== undefined)
+      payload.status = data.status === 'inactivo' ? 'inactive' : 'active';
+    if (data.teamId !== undefined) payload.teamCode = data.teamId;
+    if (data.createdBy !== undefined) payload.createdBy = data.createdBy;
+    if (data.role !== undefined)
+      payload.roleCode = this.personnelRoleCode(
+        data.role,
+        allowHistoricalRoles,
+      );
+    return payload;
+  }
+
+  private personnelRoleCode(
+    role: string,
+    allowHistoricalRoles = false,
+  ): string {
     const roleCodes: Record<string, string> = {
       Admin: 'ADMIN',
       Arquitecto: 'ARCHITECT',
@@ -488,7 +634,7 @@ export class SupabaseDataService {
       'Ingeniero de QA': 'QA_ENGINEER',
     };
     // Los roles retirados solo se admiten para restauraciones internas.
-    if (options.allowHistoricalRoles) {
+    if (allowHistoricalRoles) {
       const historicalRoleCodes: Record<
         string,
         (typeof HISTORICAL_ROLE_CODES)[number]
@@ -498,24 +644,9 @@ export class SupabaseDataService {
       };
       Object.assign(roleCodes, historicalRoleCodes);
     }
-    const payload: Record<string, unknown> = { employeeId: personnelId };
-    if (data.name !== undefined) payload.fullName = data.name;
-    if (data.email !== undefined) payload.email = data.email;
-    if (data.status !== undefined)
-      payload.status = data.status === 'inactivo' ? 'inactive' : 'active';
-    if (data.teamId !== undefined) payload.teamCode = data.teamId;
-    if (data.createdBy !== undefined) payload.createdBy = data.createdBy;
-    if (data.role !== undefined) {
-      const roleCode = roleCodes[data.role];
-      if (!roleCode)
-        throw new Error(`Unsupported personnel role: ${data.role}`);
-      payload.roleCode = roleCode;
-    }
-    const { data: employeeId, error } = await this.supabaseClient
-      .getV2Client()
-      .rpc('update_employee_with_assignments', { p_payload: payload });
-    if (error) throw error;
-    return this.getPersonnelById(String(employeeId));
+    const roleCode = roleCodes[role];
+    if (!roleCode) throw new Error(`Unsupported personnel role: ${role}`);
+    return roleCode;
   }
 
   async linkPersonnelToAuthUser(

@@ -64,9 +64,9 @@ describe('SupabaseDataService: evaluación por número visible', () => {
   });
 
   it('busca el sprint por su N visible antes de validar las fechas', async () => {
-    await expect(service.getSprint('equipo', 'Sprint-5')).resolves.toMatchObject(
-      { id: 'uuid-sprint-1', code: 'Sprint-5' },
-    );
+    await expect(
+      service.getSprint('equipo', 'Sprint-5'),
+    ).resolves.toMatchObject({ id: 'uuid-sprint-1', code: 'Sprint-5' });
     expect(sprintQuery.eq.mock.calls).toEqual([
       ['team_id', 'uuid-equipo'],
       ['display_number', 5],
@@ -300,6 +300,103 @@ describe('SupabaseDataService: escritura de roles', () => {
       expect(service.getPersonnelById).toHaveBeenCalledWith('empleado-id');
     },
   );
+
+  it('envía la versión exacta y solo los campos a restaurar a la RPC', async () => {
+    const version = '2026-12-16T12:00:00.123456+00:00';
+    await service.restorePersonnelProfile({
+      employeeId: 'empleado-id',
+      version,
+      restoreProfile: {
+        roleCode: 'INTERN',
+        expectedCurrentRoleCode: 'ARCHITECT',
+      },
+    });
+
+    expect(rpc).toHaveBeenCalledWith('change_employee_role_with_leadership', {
+      p_payload: {
+        employeeId: 'empleado-id',
+        roleCode: 'INTERN',
+        allowHistoricalRoles: true,
+        expectedCurrentRoleCode: 'ARCHITECT',
+        expectedVersion: version,
+      },
+    });
+  });
+
+  it('entrega la designación confirmada aunque falle la lectura posterior', async () => {
+    const designation = {
+      teamId: 'equipo-id',
+      teamName: 'Beta',
+      role: 'Arquitecto',
+      action: 'designated',
+    } as const;
+    const authProfile = {
+      email: 'nueva@example.com',
+      name: 'Ana',
+      status: 'activo',
+    };
+    rpc.mockResolvedValue({
+      data: {
+        employeeId: 'empleado-id',
+        designation,
+        version: '2026-12-16T12:00:00.123456+00:00',
+        authProfile,
+        restoreProfile: { email: 'anterior@example.com' },
+      },
+      error: null,
+    });
+    jest
+      .spyOn(service, 'getPersonnelById')
+      .mockRejectedValue(new Error('Lectura no disponible'));
+
+    await expect(
+      service.changePersonnelRole('empleado-id', {
+        role: 'Arquitecto',
+        email: 'Nueva@example.com',
+      }),
+    ).resolves.toEqual({
+      personnel: null,
+      designation,
+      authProfile,
+      compensation: {
+        employeeId: 'empleado-id',
+        version: '2026-12-16T12:00:00.123456+00:00',
+        restoreProfile: { email: 'anterior@example.com' },
+      },
+    });
+    expect(service.getPersonnelById).toHaveBeenCalledWith('empleado-id');
+  });
+
+  it('compensa solo los datos de acceso si debe conservar el rol', async () => {
+    const version = '2026-12-16T12:00:00.123456+00:00';
+    await service.restorePersonnelProfile(
+      {
+        employeeId: 'empleado-id',
+        version,
+        restoreProfile: {
+          roleCode: 'ADMIN',
+          expectedCurrentRoleCode: 'ARCHITECT',
+          email: 'anterior@example.com',
+          fullName: 'Ana',
+          status: 'active',
+          terminatedAt: null,
+        },
+      },
+      false,
+    );
+
+    expect(rpc).toHaveBeenCalledWith('change_employee_role_with_leadership', {
+      p_payload: {
+        employeeId: 'empleado-id',
+        expectedVersion: version,
+        allowHistoricalRoles: true,
+        email: 'anterior@example.com',
+        fullName: 'Ana',
+        status: 'active',
+        terminatedAt: null,
+      },
+    });
+  });
 
   it('conserva el código de un rol vigente sin opciones', async () => {
     await service.updatePersonnel('empleado-id', { role: 'Ingeniero de QA' });

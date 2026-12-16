@@ -1,4 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  isLeadershipRole,
+  type LeadershipSelection,
+} from '../auth/leadership.types';
 import { randomBytes } from 'node:crypto';
 import { AuthService } from '../auth/auth.service';
 import { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
@@ -8,7 +12,6 @@ import { LoadConfirmationService } from '../sprints/load/load-confirmation.servi
 import { canonicalJson } from '../mcp/canonical-json';
 import { UserAdminRepository } from './user-admin.repository';
 import {
-  isAdmin,
   normalizeEmail,
   planCreate,
   planDesignate,
@@ -59,14 +62,37 @@ export class UserAdminService {
     row: RoleRow,
     admin: AuthenticatedUser,
   ): Promise<PreviewResponse> {
-    const ctx = await this.context([row]);
+    const ctx = await this.roleContext(row);
     return this.preview(
       'user_role',
-      [planRole(row, ctx)],
+      [await this.planRole(row, ctx)],
       admin,
       ctx.people.get(normalizeEmail(row.correo))?.id ?? undefined,
     );
   }
+  private roleContext(row: RoleRow) {
+    return this.repository.loadContext({
+      emails: [normalizeEmail(row.correo)],
+      teamIds: [],
+      forRoleChange: true,
+    });
+  }
+
+  private async planRole(row: RoleRow, ctx: PlanContext) {
+    const email = normalizeEmail(row.correo);
+    const person = ctx.people.get(email);
+    const currentRole =
+      person?.roleForChange === undefined ? person?.role : person.roleForChange;
+    const options =
+      person?.id && !ctx.ambiguousEmails.has(email) && currentRole !== row.rol
+        ? await this.auth.getLeadershipOptions(
+            person.id,
+            isLeadershipRole(row.rol) ? row.rol : null,
+          )
+        : undefined;
+    return planRole(row, ctx, options);
+  }
+
   async previewMove(
     row: MoveRow,
     admin: AuthenticatedUser,
@@ -108,22 +134,30 @@ export class UserAdminService {
     admin: AuthenticatedUser,
     resolvedMove?: PlannedRow<Input>['resolvedMove'],
     resolvedEmployeeId?: string,
+    resolvedDesignation?: LeadershipSelection,
   ) {
+    const designation =
+      operation === 'user_role' || resolvedDesignation
+        ? { designation: resolvedDesignation ?? null }
+        : {};
     return {
       operation,
       employeeId: admin.supabaseUserId,
       target: normalizeEmail(input.correo),
       content: resolvedMove
-        ? { input, resolvedMove }
+        ? { input, resolvedMove, ...designation }
         : resolvedEmployeeId
           ? {
               input,
               resolvedEmployee: { employeeId: resolvedEmployeeId },
+              ...designation,
               ...(operation === 'leader_designate'
                 ? { moveRequired: false }
                 : {}),
             }
-          : input,
+          : resolvedDesignation
+            ? { input, ...designation }
+            : input,
     };
   }
   private preview(
@@ -137,8 +171,17 @@ export class UserAdminService {
       errors,
       rows: rows.map((row) => {
         const resolved =
-          row.resolvedMove ??
-          (resolvedEmployeeId ? { employeeId: resolvedEmployeeId } : undefined);
+          row.resolvedMove || resolvedEmployeeId || row.resolvedDesignation
+            ? {
+                ...(row.resolvedMove ??
+                  (resolvedEmployeeId
+                    ? { employeeId: resolvedEmployeeId }
+                    : {})),
+                ...(operation === 'user_role' || row.resolvedDesignation
+                  ? { designation: row.resolvedDesignation ?? null }
+                  : {}),
+              }
+            : undefined;
         const issued =
           !errors && !row.noop
             ? this.confirmation.issue(
@@ -148,6 +191,7 @@ export class UserAdminService {
                   admin,
                   row.resolvedMove,
                   resolvedEmployeeId,
+                  row.resolvedDesignation,
                 ),
               )
             : null;
@@ -172,7 +216,7 @@ export class UserAdminService {
             row.equipo_destino_id,
             ...(row.equipo_origen_id ? [row.equipo_origen_id] : []),
           ]
-        : 'equipo_id' in row
+        : 'equipo_id' in row && row.equipo_id && row.equipo_id !== 'ninguno'
           ? [
               row.equipo_id,
               ...('equipo_origen_id' in row && row.equipo_origen_id
@@ -207,8 +251,12 @@ export class UserAdminService {
     // El contexto resuelto viaja junto al token y su hash está firmado.
     let resolvedMove: PlannedRow<Input>['resolvedMove'];
     let resolvedEmployeeId: string | undefined;
+    let resolvedDesignation: LeadershipSelection | undefined;
     let signedToken = token;
-    if (operation !== 'user_create') {
+    if (
+      operation !== 'user_create' ||
+      ('designar_como_lider' in input && input.designar_como_lider)
+    ) {
       try {
         const parts = token.split('.');
         if (parts.length !== 3) throw new Error();
@@ -218,8 +266,9 @@ export class UserAdminService {
         if (
           !parsed ||
           typeof parsed !== 'object' ||
-          !('employeeId' in parsed) ||
-          typeof parsed.employeeId !== 'string'
+          (operation !== 'user_create' &&
+            (!('employeeId' in parsed) ||
+              typeof parsed.employeeId !== 'string'))
         )
           throw new Error();
         if (
@@ -227,6 +276,8 @@ export class UserAdminService {
           (operation === 'leader_designate' && 'sourceTeamId' in parsed)
         ) {
           if (
+            !('employeeId' in parsed) ||
+            typeof parsed.employeeId !== 'string' ||
             !('sourceTeamId' in parsed) ||
             (parsed.sourceTeamId !== null &&
               typeof parsed.sourceTeamId !== 'string') ||
@@ -249,8 +300,33 @@ export class UserAdminService {
                 }
               : {}),
           };
-        } else {
+        } else if (
+          'employeeId' in parsed &&
+          typeof parsed.employeeId === 'string'
+        ) {
           resolvedEmployeeId = parsed.employeeId;
+        }
+        if (operation === 'user_role' && !('designation' in parsed))
+          throw new Error();
+        if ('designation' in parsed && parsed.designation !== null) {
+          const designation = parsed.designation;
+          if (
+            !designation ||
+            typeof designation !== 'object' ||
+            !('teamId' in designation) ||
+            typeof designation.teamId !== 'string' ||
+            !('replace' in designation) ||
+            typeof designation.replace !== 'boolean' ||
+            !('expectedLeaderId' in designation) ||
+            (designation.expectedLeaderId !== null &&
+              typeof designation.expectedLeaderId !== 'string')
+          )
+            throw new Error();
+          resolvedDesignation = {
+            teamId: designation.teamId,
+            replace: designation.replace,
+            expectedLeaderId: designation.expectedLeaderId,
+          };
         }
         signedToken = parts.slice(0, 2).join('.');
       } catch {
@@ -261,7 +337,14 @@ export class UserAdminService {
     }
     const { confirmationId } = this.confirmation.verify(
       signedToken,
-      this.binding(operation, input, admin, resolvedMove, resolvedEmployeeId),
+      this.binding(
+        operation,
+        input,
+        admin,
+        resolvedMove,
+        resolvedEmployeeId,
+        resolvedDesignation,
+      ),
     );
     const result: RowResult = { row: 1, correo: input.correo, estado: 'falló' };
     try {
@@ -277,7 +360,10 @@ export class UserAdminService {
     let password: string | undefined;
     let replacementDetail: string | undefined;
     try {
-      const ctx = await this.context([input]);
+      const ctx =
+        operation === 'user_role'
+          ? await this.roleContext(input as RoleRow)
+          : await this.context([input]);
       if (
         resolvedEmployeeId !== undefined &&
         ctx.people.get(input.correo)?.id !== resolvedEmployeeId
@@ -291,7 +377,7 @@ export class UserAdminService {
         operation === 'user_create'
           ? planCreate([input as CreateRow], ctx)[0]
           : operation === 'user_role'
-            ? planRole(input as RoleRow, ctx)
+            ? await this.planRole(input as RoleRow, ctx)
             : operation === 'user_move'
               ? planMove(input as MoveRow, ctx)
               : planDesignate(input as DesignateRow, ctx);
@@ -306,6 +392,17 @@ export class UserAdminService {
         };
       if (planned.errors.length)
         return { ...result, detalle: planned.errors[0] };
+      if (planned.noop && operation === 'user_create')
+        return { ...result, estado: 'omitida' };
+      if (
+        canonicalJson(resolvedDesignation) !==
+        canonicalJson(planned.resolvedDesignation)
+      )
+        return {
+          ...result,
+          detalle:
+            'La designación cambió desde la vista previa; genera la vista previa de nuevo',
+        };
       if (planned.noop) return { ...result, estado: 'omitida' };
       const person = ctx.people.get(input.correo);
       if (operation === 'user_create') {
@@ -321,11 +418,11 @@ export class UserAdminService {
           emailConfirm: true,
           createdBy: admin.supabaseUserId,
         });
-        if (row.designar_como_lider) {
+        if (resolvedDesignation) {
           try {
             replacementDetail = await this.designate(
-              row.equipo_id,
-              ctx.teams.get(row.equipo_id)!.name,
+              resolvedDesignation,
+              ctx.teams.get(resolvedDesignation.teamId)!,
               row.rol === 'Arquitecto' ? 'architect' : 'scrum-master',
               created.personnelId,
               admin,
@@ -360,11 +457,22 @@ export class UserAdminService {
       if (operation === 'user_role') {
         const updated = await this.auth.updateUser(
           person!.id!,
-          { role: (input as RoleRow).rol },
+          {
+            role: (input as RoleRow).rol,
+            ...(resolvedDesignation ? { designate: resolvedDesignation } : {}),
+          },
           admin.supabaseUserId,
         );
         if (updated === null)
           return { ...result, detalle: 'La persona ya no existe' };
+        const designation = updated.designation;
+        return this.applied(
+          result,
+          designation
+            ? `${designation.role} ${designation.action === 'updated' ? 'actualizado' : 'designado'} en ${designation.teamName}`
+            : undefined,
+          updated.warning,
+        );
       } else {
         const move = planned.resolvedMove;
         const destinationId =
@@ -400,11 +508,11 @@ export class UserAdminService {
               ? 'architect'
               : 'scrum-master'
             : null);
-        if (role) {
+        if (role && resolvedDesignation) {
           try {
             replacementDetail = await this.designate(
-              destinationId,
-              destinationTeam.name,
+              resolvedDesignation,
+              destinationTeam,
               role,
               person!.id!,
               admin,
@@ -445,24 +553,19 @@ export class UserAdminService {
         if (move?.closeSourceLeader) {
           const source = move.closeSourceLeader;
           try {
-            const currentId = await this.repository.findCurrentScrumMasterId(
-              source.teamId,
-            );
-            // Sin SM vigente el cargo ya está cerrado; si es otra persona no se toca.
-            if (currentId !== source.employeeId)
-              return this.applied(
-                result,
-                replacementDetail,
-                currentId
-                  ? `El SM de ${ctx.teams.get(source.teamId)!.name} cambió durante la operación; no se modificó`
-                  : undefined,
-              );
-            await this.organization.replaceTeamLeader(
+            const closure = await this.organization.replaceTeamLeader(
               source.teamId,
               'scrum-master',
               { employeeId: null },
               admin,
+              { expectedLeaderId: source.employeeId },
             );
+            if (closure.sourceLeaderChanged)
+              return this.applied(
+                result,
+                replacementDetail,
+                `El SM de ${ctx.teams.get(source.teamId)!.name} cambió durante la operación; no se modificó`,
+              );
           } catch (error) {
             return {
               ...result,
@@ -492,30 +595,25 @@ export class UserAdminService {
   }
   /** Designa en el equipo y devuelve a quién reemplazó, si había otro líder. */
   private async designate(
-    teamId: string,
-    teamName: string,
+    { teamId, expectedLeaderId }: LeadershipSelection,
+    team: NonNullable<ReturnType<PlanContext['teams']['get']>>,
     role: 'architect' | 'scrum-master',
     employeeId: string,
     admin: AuthenticatedUser,
   ): Promise<string | undefined> {
-    const leaders = await this.organization.findTeamLeaders(teamId);
     const current =
-      role === 'architect' ? leaders.architect : leaders.scrumMaster;
-    if (current && current.id !== employeeId) {
-      const leader = await this.repository.loadLeaderPerson(current);
-      if (isAdmin(leader))
-        throw new BadRequestException(
-          `El líder actual de ${teamName} es Admin; cámbialo desde la web`,
-        );
-    }
+      role === 'architect' ? team.leaders.architect : team.leaders.scrumMaster;
     await this.organization.replaceTeamLeader(
       teamId,
       role,
       { employeeId },
       admin,
+      { expectedLeaderId },
     );
-    return current && current.id !== employeeId
-      ? `Reemplazó a ${current.fullName} como ${role === 'architect' ? 'arquitecto' : 'Scrum Master'}`
+    return current &&
+      current.id === expectedLeaderId &&
+      current.id !== employeeId
+      ? `Reemplazó a ${current.name} como ${role === 'architect' ? 'arquitecto' : 'Scrum Master'}`
       : undefined;
   }
   private message(error: unknown, password?: string): string {

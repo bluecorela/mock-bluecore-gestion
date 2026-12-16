@@ -22,6 +22,8 @@ interface EmployeeRow {
 }
 interface RoleRow {
   employee_id: string;
+  started_at: string;
+  ended_at: string | null;
   roles: { code: string; name: string };
 }
 interface MembershipRow {
@@ -83,6 +85,7 @@ export class UserAdminRepository {
   async loadContext(input: {
     emails: string[];
     teamIds: string[];
+    forRoleChange?: boolean;
   }): Promise<PlanContext> {
     const emails = [...new Set(input.emails.map(normalizeEmail))];
     const teamIds = [...new Set(input.teamIds)];
@@ -110,7 +113,11 @@ export class UserAdminRepository {
     const employees = employeeGroups
       .flat()
       .filter((row) => emails.includes(normalizeEmail(row.email)));
-    const { persons } = await this.loadPeople(employees);
+    const { persons } = await this.loadPeople(
+      employees,
+      !input.forRoleChange,
+      input.forRoleChange,
+    );
     const peopleById = new Map(persons.map((person) => [person.id, person]));
     const ambiguousEmails = new Set<string>();
     for (const person of peopleById.values()) {
@@ -131,9 +138,11 @@ export class UserAdminRepository {
           .is('deleted_at', null),
         database
           .from('team_projects')
-          .select('team_id')
+          .select('team_id,projects!inner(status,deleted_at)')
           .in('team_id', teamIds)
-          .is('ended_at', null),
+          .is('ended_at', null)
+          .not('projects.status', 'in', '(completed,cancelled)')
+          .is('projects.deleted_at', null),
       ]);
       const teamRows = this.rows<TeamRow>(teamResult, 'equipos');
       const openTeams = new Set(
@@ -250,28 +259,30 @@ export class UserAdminRepository {
     }));
   }
 
-  async loadLeaderPerson(leader: EmployeeSummary): Promise<Person> {
-    const { persons } = await this.loadPeople(
-      [{ id: leader.id, full_name: leader.fullName, email: leader.email }],
-      false,
-    );
-    return persons[0];
-  }
-
-  private async loadPeople(employees: EmployeeRow[], withMovements = true) {
+  private async loadPeople(
+    employees: EmployeeRow[],
+    withMovements = true,
+    forRoleChange = false,
+  ) {
     if (!employees.length)
       return { persons: [] as Person[], memberships: [] as MembershipRow[] };
     const ids = [...new Set(employees.map((row) => row.id))];
     const database = this.supabaseClient.getV2Client();
     const today = new Date().toISOString().slice(0, 10);
+    const roleQuery = database
+      .from('employee_roles')
+      .select('employee_id,started_at,ended_at,roles!inner(code,name)')
+      .in('employee_id', ids)
+      .order('is_primary', { ascending: false })
+      .order('started_at', { ascending: false });
     const [roleResult, membershipResult] = await Promise.all([
-      database
-        .from('employee_roles')
-        .select('employee_id,roles!inner(code,name)')
-        .in('employee_id', ids)
-        .lte('started_at', today)
-        .or(`ended_at.is.null,ended_at.gte.${today}`)
-        .order('is_primary', { ascending: false }),
+      forRoleChange
+        ? roleQuery.or(
+            `ended_at.is.null,and(started_at.lte.${today},ended_at.gte.${today})`,
+          )
+        : roleQuery
+            .lte('started_at', today)
+            .or(`ended_at.is.null,ended_at.gte.${today}`),
       database
         .from('team_memberships')
         .select('employee_id,team_id,teams!inner(id,name)')
@@ -306,10 +317,16 @@ export class UserAdminRepository {
       events = this.rows<EventRow>(eventResult, 'coberturas');
     }
     const persons: Person[] = employees.map((employee) => {
-      const employeeRoles = roles
-        .filter((row) => row.employee_id === employee.id)
+      const assignments = roles.filter(
+        (row) => row.employee_id === employee.id,
+      );
+      const employeeRoles = assignments
+        .filter((row) => !forRoleChange || row.started_at <= today)
         .map((row) => row.roles);
       const primary = employeeRoles[0];
+      const openRole = forRoleChange
+        ? assignments.find((row) => row.ended_at === null)?.roles
+        : undefined;
       const teamIds = [
         ...new Set(
           memberships
@@ -333,6 +350,13 @@ export class UserAdminRepository {
         name: employee.full_name,
         email: normalizeEmail(employee.email),
         role: primary ? (roleNames[primary.code] ?? primary.name) : null,
+        ...(forRoleChange
+          ? {
+              roleForChange: openRole
+                ? (roleNames[openRole.code] ?? openRole.name)
+                : null,
+            }
+          : {}),
         activeRoleCodes: [...new Set(employeeRoles.map((role) => role.code))],
         teamIds,
         authOnly: false,

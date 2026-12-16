@@ -1,4 +1,9 @@
 import { isEmail } from 'class-validator';
+import {
+  isLeadershipRole as isLeaderRole,
+  leadershipRoleName as leaderName,
+  type LeadershipOptions,
+} from '../auth/leadership.types';
 import { AUTH_ROLES } from '../auth/auth.constants';
 import type {
   CreateRow,
@@ -94,12 +99,13 @@ function findTeam(
   return team;
 }
 
-function isLeaderRole(role: string | null): role is DesignateRow['rol'] {
-  return role === 'Arquitecto' || role === 'Scrum Master';
-}
-
-function leaderName(role: DesignateRow['rol']): string {
-  return role === 'Arquitecto' ? 'arquitecto' : 'Scrum Master';
+function replacementQuestion(
+  name: string,
+  role: DesignateRow['rol'],
+  team: string,
+  target: string,
+): string {
+  return `Actualmente ${name} es ${leaderName(role)} de ${team}. ¿Quieres cambiarlo por ${target}?`;
 }
 
 function samePerson(a: Person | null, b: Person): boolean {
@@ -110,10 +116,11 @@ function planLeadership(
   role: string | null,
   person: Person,
   team: Team | undefined,
-  errors: string[],
-  warnings: string[],
+  result: PlannedRow<unknown>,
   requireActiveRole: boolean,
+  replace: boolean | undefined,
 ): boolean {
+  const { errors, warnings } = result;
   if (!isLeaderRole(role)) {
     errors.push(
       'Solo se puede designar como líder a un Arquitecto o Scrum Master',
@@ -138,10 +145,21 @@ function planLeadership(
   if (!team.hasOpenProject) errors.push('El equipo no tiene proyectos activos');
   const current =
     role === 'Arquitecto' ? team.leaders.architect : team.leaders.scrumMaster;
+  result.resolvedDesignation = {
+    teamId: team.id,
+    replace: replace === true,
+    expectedLeaderId: current?.id ?? null,
+  };
   if (samePerson(current, person)) return true;
   if (current && isAdmin(current))
     errors.push(
       `El líder actual de ${team.name} es Admin; cámbialo desde la web`,
+    );
+  else if (current && replace !== true)
+    errors.push(
+      replace === false
+        ? `El líder de ${team.name} se conservará.`
+        : replacementQuestion(current.name, role, team.name, person.name),
     );
   else if (current)
     warnings.push(
@@ -229,9 +247,9 @@ export function planCreate(
           activeRoleCodes: [],
         },
         team,
-        result.errors,
-        result.warnings,
+        result,
         false,
+        input.reemplazar,
       );
       result.summary += '; designar como líder';
     } else if (isLeaderRole(input.rol))
@@ -243,27 +261,94 @@ export function planCreate(
 export function planRole(
   input: RoleRow,
   ctx: PlanContext,
+  options: LeadershipOptions = { currentLeadership: [], teams: [] },
 ): PlannedRow<RoleRow> {
   const result = planned(input, 'cambiar_rol');
   validateRole(input.rol, result.errors);
   const person = findPerson(input.correo, ctx, result.errors);
-  if (!person) return result;
-  result.noop = person.role === input.rol;
-  result.summary =
-    person.role === input.rol
-      ? 'Sin cambios'
-      : `Cambiar el rol de ${person.name} de ${person.role ?? 'sin rol'} a ${input.rol}`;
-  if (person.role !== input.rol) {
-    warnCurrentLeadership(person, ctx.teams.values(), result.warnings);
-    if (isLeaderRole(input.rol)) {
-      const key = input.rol === 'Arquitecto' ? 'architect' : 'scrumMaster';
-      if (
-        !person.teamIds.some((id) =>
-          samePerson(ctx.teams.get(id)?.leaders[key] ?? null, person),
-        )
-      )
-        result.warnings.push(memberWarning(input.rol));
-    }
+  if (!person || result.errors.length) return result;
+  const currentRole =
+    person.roleForChange === undefined ? person.role : person.roleForChange;
+  if (currentRole === input.rol) {
+    result.noop = true;
+    result.summary = 'Sin cambios';
+    if (input.equipo_id !== undefined || input.reemplazar !== undefined)
+      result.errors.push('La designación requiere un cambio real de rol');
+    return result;
+  }
+
+  result.summary = `Cambiar el rol de ${person.name} de ${currentRole ?? 'sin rol'} a ${input.rol}`;
+  const current = options.currentLeadership[0];
+  if (current) {
+    result.errors.push(
+      `${person.name} es ${leaderName(current.role)} de ${current.teamName}. Reemplázala primero en Equipos.`,
+    );
+    return result;
+  }
+  const role = input.rol;
+  if (!isLeaderRole(role)) {
+    if (input.equipo_id !== undefined || input.reemplazar !== undefined)
+      result.errors.push(
+        'La designación requiere un cambio de rol a Arquitecto o Scrum Master',
+      );
+    return result;
+  }
+
+  const { teams } = options;
+  if (input.equipo_id === 'ninguno') {
+    if (teams.length < 2)
+      result.errors.push(
+        'La opción ninguno está disponible si hay varios equipos',
+      );
+    else result.warnings.push(memberWarning(role));
+    return result;
+  }
+  if (!input.equipo_id && teams.length > 1) {
+    result.errors.push(
+      `Elige un equipo o indica ninguno. Equipos: ${teams.map((team) => `${team.teamName} (${team.teamId})`).join(', ')}`,
+    );
+    return result;
+  }
+  const team = input.equipo_id
+    ? teams.find(({ teamId }) => teamId === input.equipo_id?.toLowerCase())
+    : teams[0];
+  if (!team) {
+    if (input.equipo_id)
+      result.errors.push(
+        'La persona no pertenece al equipo seleccionado o no puede ser designada allí',
+      );
+    else result.warnings.push(memberWarning(role));
+    return result;
+  }
+  const leader = team.currentLeader;
+  if (leader?.isAdmin)
+    result.errors.push(
+      `El líder actual de ${team.teamName} es Admin; cámbialo desde Equipos.`,
+    );
+  else if (!team.hasActiveProject)
+    result.errors.push(`${team.teamName} no tiene un proyecto activo.`);
+  else if (leader && input.reemplazar === undefined)
+    result.errors.push(
+      replacementQuestion(leader.name, role, team.teamName, person.name),
+    );
+  else {
+    if (!leader || input.reemplazar === true)
+      rejectInactive(person, result.errors);
+    result.resolvedDesignation = {
+      teamId: team.teamId,
+      replace: input.reemplazar === true,
+      expectedLeaderId: leader?.id ?? null,
+    };
+    if (leader && input.reemplazar === false)
+      result.warnings.push(memberWarning(role));
+    else if (leader)
+      result.warnings.push(
+        `Reemplaza a ${leader.name} como ${leaderName(role)} de ${team.teamName}; sus sprints planificados pasan a ${person.name}`,
+      );
+    else
+      result.warnings.push(
+        `Se designará a ${person.name} como ${leaderName(role)} de ${team.teamName}`,
+      );
   }
   return result;
 }
@@ -360,9 +445,9 @@ export function planMove(
       person.role,
       person,
       destination,
-      result.errors,
-      result.warnings,
+      result,
       true,
+      input.reemplazar,
     );
     originLeadership(person, source, result);
     result.summary += '; designar como líder';
@@ -385,9 +470,9 @@ export function planDesignate(
     input.rol,
     person,
     team,
-    result.errors,
-    result.warnings,
+    result,
     true,
+    input.reemplazar,
   );
   if (!person.teamIds.includes(input.equipo_id)) {
     const sourceId = resolveSource(

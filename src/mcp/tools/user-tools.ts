@@ -20,24 +20,33 @@ const rol = z.enum([
 ]);
 const correo = z.string().trim().toLowerCase().pipe(z.email());
 const confirmar = z.boolean().default(false);
+const reemplazar = z.boolean().optional();
 const createRow = z.object({
   nombre: z.string().trim().min(1),
   correo,
   rol,
   equipo_id: z.guid(),
   designar_como_lider: z.boolean().optional(),
+  reemplazar,
 });
 export const userSchemas = {
   crear_usuarios: z.object({
     usuarios: z.array(createRow).min(1).max(10),
     confirmar,
   }),
-  cambiar_rol: z.object({ correo, rol, confirmar }),
+  cambiar_rol: z.object({
+    correo,
+    rol,
+    equipo_id: z.union([z.guid(), z.literal('ninguno')]).optional(),
+    reemplazar,
+    confirmar,
+  }),
   mover_de_equipo: z.object({
     correo,
     equipo_destino_id: z.guid(),
     equipo_origen_id: z.guid().optional(),
     designar_como_lider: z.boolean().optional(),
+    reemplazar,
     confirmar,
   }),
   designar_lider: z.object({
@@ -45,6 +54,7 @@ export const userSchemas = {
     correo,
     equipo_id: z.guid(),
     rol: z.enum(['Arquitecto', 'Scrum Master']),
+    reemplazar,
     confirmar,
   }),
   listar_usuarios: z.object({
@@ -58,15 +68,34 @@ const files =
   ' Si el Admin entrega un archivo o una tabla, interprétalo y llama con confirmar=false; nunca inventes correos, roles ni equipos: si falta un dato o es ambiguo, pregunta.';
 const leaders =
   ' Antes de marcar designar_como_lider (o de llamar a designar_lider), pregunta por cada persona: «¿Quieres designar a <nombre> como <ARQUITECTO|SCRUM MASTER> de <equipo>?» y márcalo solo si responde que sí; nunca lo deduzcas del rol.';
+const withoutDesignation =
+  ' Si el Admin dice no, puedes repetir la vista previa con designar_como_lider=false.';
+const replacement =
+  ' Si ya hay otro líder, pregunta al Admin y espera su sí o no. Genera otra vista previa con reemplazar=true solo si dice sí. Si dice no, conserva al líder y omite la designación.';
 export const userDescriptions = {
-  crear_usuarios: confirmation + files + leaders + ' Crea de 1 a 10 usuarios.',
-  cambiar_rol: confirmation + files + ' Cambia el rol de una persona.',
+  crear_usuarios:
+    confirmation +
+    files +
+    leaders +
+    replacement +
+    withoutDesignation +
+    ' Crea de 1 a 10 usuarios.',
+  cambiar_rol:
+    confirmation +
+    files +
+    ' Cambia el rol y puede designar como Arquitecto o Scrum Master. Si hay varios equipos, pide al Admin elegir uno o «ninguno». Si hay otro líder, pregunta al Admin y espera su sí o no. Repite la vista previa pasando reemplazar=true para sí o false para cambiar solo el rol. Si falla la aplicación, la confirmación se consume; genera una nueva vista previa.',
   mover_de_equipo:
-    confirmation + files + leaders + ' Mueve una persona de equipo.',
+    confirmation +
+    files +
+    leaders +
+    replacement +
+    withoutDesignation +
+    ' Mueve una persona de equipo.',
   designar_lider:
     confirmation +
     files +
     leaders +
+    replacement +
     ' Designa al líder; si no es integrante, también lo mueve al equipo y, si era SM del origen, deja de serlo.',
   listar_usuarios:
     'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos y los equipos que lidera (campo lidera).',
