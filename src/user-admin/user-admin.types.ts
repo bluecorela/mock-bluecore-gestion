@@ -1,10 +1,13 @@
 import type { LeadershipSelection } from '../auth/leadership.types';
 
-export type AssignableRole =
-  | 'Arquitecto'
-  | 'Scrum Master'
-  | 'Ingeniero de Software'
-  | 'Ingeniero de QA';
+export const assignableRoles = [
+  'Arquitecto',
+  'Scrum Master',
+  'Ingeniero de Software',
+  'Ingeniero de QA',
+] as const;
+export type AssignableRole = (typeof assignableRoles)[number];
+export type UserAdminInput = CreateRow | RoleRow | MoveRow | DesignateRow;
 export type UserAdminOperation =
   | 'user_create'
   | 'user_role'
@@ -79,6 +82,7 @@ export interface Person {
   onVacationOrCovering: boolean;
   authOnly: boolean;
   activeRoleCodes: string[];
+  activeStoriesByTeam?: Map<string, string[]>;
   inactive?: boolean;
 }
 
@@ -97,12 +101,12 @@ export interface RowResult {
     | 'creada, correo no enviado'
     | 'creada, designación fallida'
     | 'omitida'
-    | 'aplicado, cargo de origen sin cerrar'
+    | 'cargo de origen cerrado, movimiento fallido'
     | 'aplicado, designación fallida'
     | 'aplicado'
     | 'falló';
   detalle?: string;
-  pendientes?: ('reenviar_correo' | 'designar_lider' | 'quitar_sm_origen')[];
+  pendientes?: ('reenviar_correo' | 'designar_lider')[];
 }
 export interface UserResult {
   nombre: string;

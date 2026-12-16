@@ -5,6 +5,7 @@ import {
   type LeadershipOptions,
 } from '../auth/leadership.types';
 import { AUTH_ROLES } from '../auth/auth.constants';
+import { normalizeEmail } from '../organization/person-resolver';
 import type {
   CreateRow,
   DesignateRow,
@@ -23,9 +24,7 @@ function memberWarning(role: 'Arquitecto' | 'Scrum Master'): string {
     : 'Queda como integrante; no figura como Scrum Master del equipo';
 }
 
-export function normalizeEmail(email: string): string {
-  return email.trim().toLowerCase();
-}
+export { normalizeEmail } from '../organization/person-resolver';
 
 export function isAdmin(person: Person): boolean {
   return person.role === 'Admin' || person.activeRoleCodes.includes('ADMIN');
@@ -168,25 +167,6 @@ function planLeadership(
   return false;
 }
 
-function warnCurrentLeadership(
-  person: Person,
-  teams: Iterable<Team>,
-  warnings: string[],
-): void {
-  for (const team of teams) {
-    for (const role of ['Arquitecto', 'Scrum Master'] as const) {
-      const current =
-        role === 'Arquitecto'
-          ? team.leaders.architect
-          : team.leaders.scrumMaster;
-      if (samePerson(current, person))
-        warnings.push(
-          `Sigue figurando como ${leaderName(role)} de ${team.name} hasta que lo reemplaces en Equipos`,
-        );
-    }
-  }
-}
-
 export function planCreate(
   rows: CreateRow[],
   ctx: PlanContext,
@@ -262,6 +242,7 @@ export function planRole(
   input: RoleRow,
   ctx: PlanContext,
   options: LeadershipOptions = { currentLeadership: [], teams: [] },
+  autoDesignate = true,
 ): PlannedRow<RoleRow> {
   const result = planned(input, 'cambiar_rol');
   validateRole(input.rol, result.errors);
@@ -283,6 +264,10 @@ export function planRole(
     result.errors.push(
       `${person.name} es ${leaderName(current.role)} de ${current.teamName}. Reemplázala primero en Equipos.`,
     );
+    return result;
+  }
+  if (!autoDesignate) {
+    rejectInactive(person, result.errors);
     return result;
   }
   const role = input.rol;
@@ -388,6 +373,12 @@ function originLeadership(
       `Es el arquitecto de ${source.name}: designa primero a su reemplazo`,
     );
   if (samePerson(source.leaders.scrumMaster, person)) {
+    if (!result.resolvedMove?.designationRole) {
+      result.errors.push(
+        `Es el Scrum Master de ${source.name}: primero reemplázalo o cierra su cargo en Equipos`,
+      );
+      return;
+    }
     result.warnings.push(`${source.name} queda sin Scrum Master`);
     if (result.resolvedMove && person.id)
       result.resolvedMove.closeSourceLeader = {
@@ -397,9 +388,28 @@ function originLeadership(
   }
 }
 
+export function rejectActiveStories(
+  person: Person,
+  source: Team | undefined,
+  errors: string[],
+) {
+  if (!source) return;
+  const codes = person.activeStoriesByTeam?.get(source.id);
+  if (codes?.length) {
+    errors.push(
+      `${person.name} mantiene actualmente ${codes.length} historias activas en ${source.name} (${codes.join(', ')}). Se recomienda cerrarlas o reasignarlas antes de cambiarlo de equipo. Habla con el arquitecto de ${source.name}.`,
+    );
+  }
+}
+
 export function planMove(
   input: MoveRow,
   ctx: PlanContext,
+  options: {
+    allowNoSource?: boolean;
+    deferDesignation?: boolean;
+    allowExistingDestination?: boolean;
+  } = {},
 ): PlannedRow<MoveRow> {
   const result = planned(input, 'mover');
   const person = findPerson(input.correo, ctx, result.errors);
@@ -419,11 +429,15 @@ export function planMove(
     input.equipo_origen_id,
     ctx,
     result.errors,
+    options.allowNoSource,
   );
-  if (sourceId && person.id)
+  if (
+    (sourceId || (options.allowNoSource && !person.teamIds.length)) &&
+    person.id
+  )
     result.resolvedMove = {
       employeeId: person.id,
-      sourceTeamId: sourceId,
+      sourceTeamId: sourceId ?? null,
       designationRole: input.designar_como_lider
         ? person.role === 'Arquitecto'
           ? 'architect'
@@ -435,12 +449,15 @@ export function planMove(
   const source = sourceId ? findTeam(sourceId, ctx, result.errors) : undefined;
   if (sourceId === input.equipo_destino_id)
     result.errors.push('El equipo de destino es igual al de origen');
-  else if (person.teamIds.includes(input.equipo_destino_id))
+  else if (
+    !options.allowExistingDestination &&
+    person.teamIds.includes(input.equipo_destino_id)
+  )
     result.errors.push('La persona ya está activa en el equipo de destino');
   result.summary = `Mover a ${person.name} de ${source?.name ?? 'origen sin resolver'} a ${destination?.name ?? input.equipo_destino_id}`;
-  if (source && !input.designar_como_lider)
-    warnCurrentLeadership(person, [source], result.warnings);
-  if (input.designar_como_lider) {
+  rejectActiveStories(person, source, result.errors);
+  originLeadership(person, source, result);
+  if (input.designar_como_lider && !options.deferDesignation) {
     planLeadership(
       person.role,
       person,
@@ -449,7 +466,6 @@ export function planMove(
       true,
       input.reemplazar,
     );
-    originLeadership(person, source, result);
     result.summary += '; designar como líder';
   } else if (isLeaderRole(person.role))
     result.warnings.push(memberWarning(person.role));
@@ -500,6 +516,7 @@ export function planDesignate(
         designationRole:
           input.rol === 'Arquitecto' ? 'architect' : 'scrum-master',
       };
+    rejectActiveStories(person, source, result.errors);
     originLeadership(person, source, result);
     const movement =
       person.teamIds.length === 0

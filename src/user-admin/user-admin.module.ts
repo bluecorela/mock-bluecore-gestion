@@ -18,5 +18,6 @@ import { UserAdminService } from './user-admin.service';
   ],
   controllers: [UserAdminController],
   providers: [UserAdminService, UserAdminRepository],
+  exports: [UserAdminService, UserAdminRepository],
 })
 export class UserAdminModule {}

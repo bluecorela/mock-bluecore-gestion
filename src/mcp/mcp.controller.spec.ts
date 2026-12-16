@@ -34,7 +34,7 @@ describe('MCP', () => {
   it.each([
     ['Scrum Master', 5],
     ['Arquitecto', 6],
-    ['Admin', 11],
+    ['Admin', 13],
     ['Ingeniero de Software', 5],
   ])('tools/list de %s', async (role, count) => {
     const server = createServer(
@@ -53,7 +53,16 @@ describe('MCP', () => {
     try {
       const { tools } = await client.listTools();
       expect(tools).toHaveLength(count);
+      expect(
+        Boolean(
+          tools.find(({ name }) => name === 'listar_equipos')?.inputSchema
+            .properties?.incluir_inactivos,
+        ),
+      ).toBe(role === 'Admin');
+
       for (const name of [
+        'crear_equipo',
+        'editar_equipo',
         'crear_usuarios',
         'cambiar_rol',
         'mover_de_equipo',

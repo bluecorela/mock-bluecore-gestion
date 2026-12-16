@@ -6,6 +6,9 @@ interface Team {
   id: string;
   name: string;
 }
+interface ListedTeam extends Team {
+  status?: 'active' | 'inactive';
+}
 interface Organization {
   leaders: { architect: Employee | null; scrumMaster: Employee | null };
   assignments: { endedAt: string | null; project: Team }[];
@@ -40,13 +43,26 @@ async function result(action: () => Promise<unknown>) {
   }
 }
 
-export function createReadTools(api: InternalApi) {
+export function createReadTools(api: InternalApi, admin = false) {
   return {
-    listar_equipos: () =>
+    listar_equipos: ({
+      incluir_inactivos,
+    }: { incluir_inactivos?: boolean } = {}) =>
       result(async () => {
-        const teams = await api.get<Team[]>('/v2/teams');
+        const [active, inactive] = await Promise.all([
+          api.get<ListedTeam[]>('/v2/teams'),
+          admin && incluir_inactivos
+            ? api.get<ListedTeam[]>('/v2/admin/teams?status=inactive')
+            : [],
+        ]);
+        const teams = [...active, ...inactive];
         return Promise.all(
           teams.map(async (team) => {
+            const summary = {
+              id: team.id,
+              nombre: team.name,
+              estado: team.status === 'inactive' ? 'inactivo' : 'activo',
+            };
             let org: Organization;
             try {
               org = await api.get<Organization>(
@@ -54,11 +70,10 @@ export function createReadTools(api: InternalApi) {
               );
             } catch (error) {
               if (!(error instanceof ApiError)) throw error;
-              return { id: team.id, nombre: team.name, proyectos: [] };
+              return { ...summary, proyectos: [] };
             }
             return {
-              id: team.id,
-              nombre: team.name,
+              ...summary,
               proyectos: org.assignments
                 .filter((a) => a.endedAt === null)
                 .map((a) => ({ id: a.project.id, nombre: a.project.name })),

@@ -7,8 +7,16 @@ import type { CreateTeamDto } from '../../teams/dto/create-team.dto';
 export class TeamDirectoryRepository {
   constructor(private readonly supabaseClient: SupabaseClient) {}
 
-  async getTeams(onlyWithEvaluations = false): Promise<Team[]> {
+  async getTeams(
+    onlyWithEvaluations = false,
+    includeInactive = onlyWithEvaluations,
+  ): Promise<Team[]> {
     const database = this.supabaseClient.getV2Client();
+    let query = database
+      .from('teams')
+      .select('id,code,name,status')
+      .is('deleted_at', null);
+    if (!includeInactive) query = query.eq('status', 'active');
     if (onlyWithEvaluations) {
       const { data: metrics, error: metricsError } = await database
         .from('sprint_member_metrics')
@@ -27,23 +35,17 @@ export class TeamDirectoryRepository {
         ...new Set((sprints ?? []).map((sprint) => sprint.team_id)),
       ];
       if (!teamIds.length) return [];
-      const { data, error } = await database
-        .from('teams')
-        .select('id,code,name')
-        .in('id', teamIds)
-        .is('deleted_at', null)
-        .order('name', { ascending: true });
-      if (error) throw error;
-      return (data ?? []).map((team) => ({ id: team.code, uuid: team.id, name: team.name }));
+      query = query.in('id', teamIds);
     }
 
-    const query = database
-      .from('teams')
-      .select('id,code,name')
-      .is('deleted_at', null);
     const { data, error } = await query.order('name', { ascending: true });
     if (error) throw error;
-    return (data ?? []).map((team) => ({ id: team.code, uuid: team.id, name: team.name }));
+    return (data ?? []).map((team) => ({
+      id: team.code,
+      uuid: team.id,
+      name: team.name,
+      ...(includeInactive ? { status: team.status } : {}),
+    }));
   }
 
   async getTeam(teamId: string): Promise<Team | null> {
@@ -75,6 +77,11 @@ export class TeamDirectoryRepository {
   async createTeam(
     input: CreateTeamDto,
   ): Promise<{ id: string; name: string }> {
+    const { code, name } = await this.createTeamWithProject(input);
+    return { id: code, name };
+  }
+
+  async createTeamWithProject(input: CreateTeamDto) {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .rpc('create_team_with_project', {
@@ -96,6 +103,10 @@ export class TeamDirectoryRepository {
     ) {
       throw new Error('La RPC devolvió una respuesta de equipo inválida');
     }
-    return { id: result.code, name: result.name };
+    return {
+      teamId: 'teamId' in result && typeof result.teamId === 'string' ? result.teamId : null,
+      code: result.code,
+      name: result.name,
+    };
   }
 }

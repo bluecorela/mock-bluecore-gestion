@@ -879,6 +879,33 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
     },
   );
 
+  it.each(['replace', 'insert'])(
+    'traduce una carrera de liderazgo para %s a 409',
+    async (operation) => {
+      const message = 'Cambió el liderazgo del equipo. Reintenta la operación.';
+      const { repository } = setup(null, { code: '40001', message });
+      const result =
+        operation === 'replace'
+          ? repository.replaceTeamLeader(
+              'team-id',
+              'ARCHITECT',
+              null,
+              'auth-id',
+            )
+          : repository.createTeamProjectMembership({
+              teamProjectId: 'assignment-id',
+              employeeId: 'employee-id',
+              roleId: 'role-id',
+              startedAt: '2026-01-01',
+              createdBy: 'auth-id',
+            });
+      await expect(result).rejects.toMatchObject({
+        status: 409,
+        response: { code: '40001', statusCode: 409, message },
+      });
+    },
+  );
+
   it('pasa los cuatro parámetros exactos a la RPC y devuelve su jsonb', async () => {
     const result = {
       endedMemberships: 1,

@@ -238,10 +238,19 @@ export class AuthService {
         authUserId: authData.user.id,
         createdBy: data.createdBy,
       });
-    } catch {
+    } catch (error) {
       const { error: rollbackError } = await this.supabaseClient
         .getClient()
         .auth.admin.deleteUser(authData.user.id);
+      if (error instanceof HttpException) {
+        if (rollbackError) {
+          console.error(
+            'No se pudo revertir el usuario de Auth',
+            rollbackError.message,
+          );
+        }
+        throw error;
+      }
       const detail = rollbackError
         ? ` No se pudo revertir el usuario de Auth: ${rollbackError.message}`
         : '';

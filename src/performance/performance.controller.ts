@@ -92,7 +92,9 @@ export class PerformanceController {
     @Body() data: CreatePerformanceEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.dataService.assertLegacyTeamAccess(data.teamId, user);
+    await this.dataService.assertLegacyTeamAccess(data.teamId, user, {
+      write: true,
+    });
     return this.performanceService.save({ ...data, evaluatorName: user.name! });
   }
 

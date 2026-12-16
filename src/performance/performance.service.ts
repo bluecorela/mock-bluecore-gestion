@@ -323,7 +323,7 @@ export class PerformanceService {
 
   async getAdminOverview() {
     const [teams, enablements] = await Promise.all([
-      this.supabaseDataService.getTeams(),
+      this.supabaseDataService.getTeams(false, true),
       this.getEnablements(),
     ]);
 

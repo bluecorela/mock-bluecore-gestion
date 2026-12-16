@@ -83,7 +83,13 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
           },
         ],
         teams: [
-          { id: 'team', code: 'team-code', name: 'Team', deleted_at: null },
+          {
+            id: 'team',
+            code: 'team-code',
+            name: 'Team',
+            deleted_at: null,
+            status: 'active',
+          },
         ],
       };
       const database = {

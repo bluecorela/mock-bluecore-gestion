@@ -28,6 +28,7 @@ import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { HealthModule } from './health/health.module';
 import { RequestLoggingInterceptor } from './observability/request-logging.interceptor';
 import { McpModule } from './mcp/mcp.module';
+import { TeamAdminModule } from './team-admin/team-admin.module';
 import { UserAdminModule } from './user-admin/user-admin.module';
 
 @Module({
@@ -64,6 +65,7 @@ import { UserAdminModule } from './user-admin/user-admin.module';
       (env) => env.MCP_ENABLED === 'true',
     ),
     UserAdminModule,
+    TeamAdminModule,
   ],
   controllers: [AppController],
   providers: [

@@ -395,10 +395,10 @@ describe('planMove', () => {
     ).toContain(
       'No se puede mover al pool de vacaciones; usa Rotación en la web',
     ));
-  it('avisa si es líder del origen', () => {
+  it('rechaza mover a un líder del origen', () => {
     currentLeader();
-    expect(planMove(move, ctx).warnings).toContain(
-      'Sigue figurando como arquitecto de SGB Evolución hasta que lo reemplaces en Equipos',
+    expect(planMove(move, ctx).errors).toContain(
+      'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
     );
   });
   it('rechaza persona Admin', () => {
@@ -760,11 +760,23 @@ describe('designar también mueve (13 nov)', () => {
       expect(result.errors).toContain(
         'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
       );
-      expect(planMove(move, ctx).warnings.join()).toContain(
-        'Sigue figurando como arquitecto',
-      );
+      expect(planMove(move, ctx).errors.join()).toContain('Es el arquitecto');
     },
   );
+  it('muestra las HU del origen al mover o mover y designar', () => {
+    ana.activeStoriesByTeam = new Map([
+      [A, ['HU-4', 'HU-5']],
+      [B, ['HU-6']],
+    ]);
+    for (const plan of [planMove(move, ctx), planDesignate(row, ctx)]) {
+      expect(plan.errors).toContain(
+        'Ana Pérez mantiene actualmente 2 historias activas en SGB Evolución (HU-4, HU-5). Se recomienda cerrarlas o reasignarlas antes de cambiarlo de equipo. Habla con el arquitecto de SGB Evolución.',
+      );
+    }
+    expect(planDesignate(designate, ctx).errors).toEqual([]);
+    delete ana.activeStoriesByTeam;
+  });
+
   it('si ya es integrante solo designa', () => {
     expect(planDesignate(designate, ctx).resolvedMove).toBeUndefined();
   });
@@ -824,14 +836,13 @@ describe.each(['designar', 'mover'] as const)(
           employeeId: 'ana',
         });
         const withoutDesignation = planMove(move, ctx);
-        expect(withoutDesignation.errors).toEqual([]);
         expect(
           withoutDesignation.resolvedMove?.closeSourceLeader,
         ).toBeUndefined();
-        expect(withoutDesignation.warnings).toEqual(
+        expect(withoutDesignation.errors).toEqual(
           expect.arrayContaining([
-            'Sigue figurando como arquitecto de SGB Evolución hasta que lo reemplaces en Equipos',
-            'Sigue figurando como Scrum Master de SGB Evolución hasta que lo reemplaces en Equipos',
+            'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
+            'Es el Scrum Master de SGB Evolución: primero reemplázalo o cierra su cargo en Equipos',
           ]),
         );
       },

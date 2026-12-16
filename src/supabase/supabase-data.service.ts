@@ -1,5 +1,9 @@
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { SupabaseClient } from './supabase.client';
 import {
   CreatePersonnelData,
@@ -25,6 +29,7 @@ import { sprintExceptionFromSupabase } from '../sprints/sprint-error-codes';
 import { MAX_SPRINT_DISPLAY_NUMBER } from '../sprints/sprint-number';
 
 import { leaderExceptionFromSupabase } from '../auth/leader-error-codes';
+import { teamExceptionFromSupabase } from '../team-admin/team-error-codes';
 import type {
   LeadershipRole,
   LeadershipOptions,
@@ -42,6 +47,10 @@ interface TeamSummaryRow {
   id: string;
   code: string;
   name: string;
+}
+
+interface TeamStatusRow extends TeamSummaryRow {
+  status: string;
 }
 
 interface EmployeeRoleAssignmentRow {
@@ -140,23 +149,28 @@ export class SupabaseDataService {
   async assertLegacyTeamAccess(
     teamId: string,
     user: AuthenticatedUser,
+    { write = false }: { write?: boolean } = {},
   ): Promise<void> {
-    if (user.role === 'Admin') return;
-    const { data: team, error } = await this.supabaseClient
+    const isAdmin = user.role === 'Admin';
+    if (isAdmin && !write) return;
+    const query = this.supabaseClient
       .getV2Client()
       .from('teams')
-      .select('id')
+      .select('id,name,status')
       .eq('code', teamId.toLowerCase())
-      .is('deleted_at', null)
-      .maybeSingle();
+      .is('deleted_at', null);
+    if (!write) query.eq('status', 'active');
+    const { data: team, error } = await query.maybeSingle();
     if (error) throw error;
     if (
-      !user.employeeId ||
-      !team ||
-      !(await this.organization.isEmployeeInTeam(user.employeeId, team.id))
+      !isAdmin &&
+      (!user.employeeId ||
+        !team ||
+        !(await this.organization.isEmployeeInTeam(user.employeeId, team.id)))
     ) {
       throw new ForbiddenException('No tiene acceso a este equipo');
     }
+    if (write && team) this.assertTeamActive(team);
   }
 
   async findLegacyTeamsForUser(
@@ -187,8 +201,11 @@ export class SupabaseDataService {
     return parts.length > 1 ? parseInt(parts[1], 10) : 0;
   }
 
-  getTeams(onlyWithEvaluations = false): Promise<Team[]> {
-    return this.teamDirectory.getTeams(onlyWithEvaluations);
+  getTeams(
+    onlyWithEvaluations = false,
+    includeInactive = onlyWithEvaluations,
+  ): Promise<Team[]> {
+    return this.teamDirectory.getTeams(onlyWithEvaluations, includeInactive);
   }
 
   getTeam(teamId: string): Promise<Team | null> {
@@ -197,6 +214,10 @@ export class SupabaseDataService {
 
   findTeamByName(name: string): Promise<Team | null> {
     return this.teamDirectory.findTeamByName(name);
+  }
+
+  createTeamWithProject(input: CreateTeamDto) {
+    return this.teamDirectory.createTeamWithProject(input);
   }
 
   createTeam(input: CreateTeamDto): Promise<{ id: string; name: string }> {
@@ -493,7 +514,7 @@ export class SupabaseDataService {
           createdBy: data.createdBy ?? null,
         },
       });
-    if (error) throw error;
+    if (error) throw teamExceptionFromSupabase(error) ?? error;
     return { id: String(id) };
   }
 
@@ -511,7 +532,7 @@ export class SupabaseDataService {
           options.allowHistoricalRoles,
         ),
       });
-    if (error) throw error;
+    if (error) throw teamExceptionFromSupabase(error) ?? error;
     return this.getPersonnelById(String(employeeId));
   }
 
@@ -528,7 +549,13 @@ export class SupabaseDataService {
           designate,
         },
       });
-    if (error) throw leaderExceptionFromSupabase(error) ?? error;
+    if (error) {
+      throw (
+        leaderExceptionFromSupabase(error) ??
+        teamExceptionFromSupabase(error) ??
+        error
+      );
+    }
     const { employeeId, designation, version, restoreProfile, authProfile } =
       result as PersonnelProfileCompensation & {
         designation: LeadershipDesignation | null;
@@ -575,7 +602,13 @@ export class SupabaseDataService {
           allowHistoricalRoles: true,
         },
       });
-    if (error) throw leaderExceptionFromSupabase(error) ?? error;
+    if (error) {
+      throw (
+        leaderExceptionFromSupabase(error) ??
+        teamExceptionFromSupabase(error) ??
+        error
+      );
+    }
   }
 
   async findLeadershipOptions(
@@ -997,6 +1030,7 @@ export class SupabaseDataService {
   async savePerformanceEvaluation(data: CreatePerformanceEvaluationDto) {
     const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(data.teamId);
+    this.assertTeamActive(team);
     const employee = await this.resolveV2EmployeeByName(data.engineerName);
     const evaluator = await this.resolveV2EmployeeByName(data.evaluatorName);
     const { data: cycle, error: cycleError } = await database
@@ -1048,7 +1082,7 @@ export class SupabaseDataService {
         },
       },
     );
-    if (error) throw error;
+    if (error) throw teamExceptionFromSupabase(error) ?? error;
     return { ok: true, evaluationId, evaluationNumber };
   }
 
@@ -1118,6 +1152,7 @@ export class SupabaseDataService {
   async saveOtoEvaluation(data: CreateOtoEvaluationDto) {
     const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(data.teamId);
+    this.assertTeamActive(team);
     const employee = await this.resolveV2EmployeeByName(data.engineerName);
     const evaluator = await this.resolveV2EmployeeByName(data.evaluatorName);
     const templateVersionId = await this.getLatestTemplateVersion('one_to_one');
@@ -1177,7 +1212,7 @@ export class SupabaseDataService {
       })
       .select('id')
       .single();
-    if (error) throw error;
+    if (error) throw teamExceptionFromSupabase(error) ?? error;
     return { ok: true, sessionId: session.id, evaluationNumber };
   }
 
@@ -1221,20 +1256,30 @@ export class SupabaseDataService {
     }));
   }
 
-  private async resolveV2Team(teamIdOrName: string): Promise<TeamSummaryRow> {
+  private async resolveV2Team(teamIdOrName: string): Promise<TeamStatusRow> {
     const database = this.supabaseClient.getV2Client();
     for (const column of ['code', 'name'] as const) {
       const { data, error } = await database
         .from('teams')
-        .select('id,code,name')
+        .select('id,code,name,status')
         .eq(column, teamIdOrName)
         .is('deleted_at', null)
         .limit(1)
         .maybeSingle();
       if (error) throw error;
-      if (data) return data as TeamSummaryRow;
+      if (data) return data as TeamStatusRow;
     }
     throw new Error(`Team not found: ${teamIdOrName}`);
+  }
+
+  private assertTeamActive(team: Pick<TeamStatusRow, 'name' | 'status'>): void {
+    if (team.status === 'inactive') {
+      throw new ConflictException({
+        code: 'TEAM_INACTIVE',
+        message: `El equipo ${team.name} está inactivo`,
+        statusCode: 409,
+      });
+    }
   }
 
   private async resolveV2EmployeeByName(fullName: string) {
@@ -1299,10 +1344,11 @@ export class SupabaseDataService {
   }
 
   async enablePerformance(teamId: string, adminName: string) {
-    const existente = await this.getActiveEnablement(teamId);
+    const team = await this.resolveV2Team(teamId);
+    this.assertTeamActive(team);
+    const existente = await this.getActiveEnablementForTeam(team);
     if (existente) return existente;
     const database = this.supabaseClient.getV2Client();
-    const team = await this.resolveV2Team(teamId);
     const administrator = await this.resolveV2EmployeeByName(adminName);
     const [
       { data: memberships, error: membershipError },
@@ -1340,7 +1386,7 @@ export class SupabaseDataService {
       })
       .select('*')
       .single();
-    if (error) throw error;
+    if (error) throw teamExceptionFromSupabase(error) ?? error;
     return this.mapV2Enablement(cycle, team, administrator);
   }
 
@@ -1387,8 +1433,11 @@ export class SupabaseDataService {
   }
 
   async getActiveEnablement(teamId: string) {
+    return this.getActiveEnablementForTeam(await this.resolveV2Team(teamId));
+  }
+
+  private async getActiveEnablementForTeam(team: TeamSummaryRow) {
     const database = this.supabaseClient.getV2Client();
-    const team = await this.resolveV2Team(teamId);
     const { data: cycle, error } = await database
       .from('performance_cycles')
       .select('*')

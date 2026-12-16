@@ -11,6 +11,7 @@ import {
   ApiResponse,
   ApiBearerAuth,
 } from '@nestjs/swagger';
+import { TeamErrorDto } from '../team-admin/team-admin.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -31,7 +32,8 @@ export class RotationController {
 
   @Post('rotate')
   @ApiOperation({ summary: 'Rotar personal a otro equipo' })
-  @ApiResponse({ status: 200, description: 'Rotación existosa' })
+  @ApiResponse({ status: 200, description: 'Rotación exitosa' })
+  @ApiResponse({ status: 409, type: TeamErrorDto })
   async rotar(
     @Body() data: RotatePersonnelDto,
     @CurrentUser() user: AuthenticatedUser,

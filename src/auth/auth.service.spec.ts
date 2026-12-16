@@ -46,6 +46,7 @@ describe('AuthService', () => {
       listUsers: jest.fn(),
       updateUserById: jest.fn(),
       createUser: jest.fn(),
+      deleteUser: jest.fn(),
     },
   };
   const supabaseClient = {
@@ -331,6 +332,23 @@ describe('AuthService', () => {
         expect.objectContaining({ role: undefined }),
         undefined,
       );
+    });
+
+    it('propaga TEAM_INACTIVE antes de cambiar el usuario de Auth', async () => {
+      const conflict = new ConflictException({
+        code: 'TEAM_INACTIVE',
+        message: 'El equipo Beta está inactivo',
+        statusCode: 409,
+      });
+      jest
+        .spyOn(dataService, 'changePersonnelRole')
+        .mockRejectedValueOnce(conflict);
+
+      await expect(
+        service.updateUser(personnel.id, { teamId: 'beta' }),
+      ).rejects.toBe(conflict);
+      expect(authApi.admin.updateUserById).not.toHaveBeenCalled();
+      expect(dataService.restorePersonnelProfile).not.toHaveBeenCalled();
     });
 
     it('revierte los datos de acceso, conserva el rol y la designación y devuelve un error con aviso', async () => {
@@ -769,6 +787,38 @@ describe('AuthService', () => {
       'new-auth-user-id',
     );
   });
+  it('revierte el alta en Auth y conserva el conflicto TEAM_INACTIVE', async () => {
+    const conflict = new ConflictException({
+      code: 'TEAM_INACTIVE',
+      message: 'El equipo Equipo está inactivo',
+      statusCode: 409,
+    });
+    const creationData = {
+      getPersonnelByEmail: jest.fn().mockResolvedValue(null),
+      createPersonnel: jest.fn().mockRejectedValue(conflict),
+    };
+    const creationService = new AuthService(
+      supabaseClient,
+      creationData as unknown as SupabaseDataService,
+    );
+    authApi.admin.createUser.mockResolvedValue({
+      data: { user: authUser },
+      error: null,
+    });
+    authApi.admin.deleteUser.mockResolvedValue({ error: null });
+
+    await expect(
+      creationService.createUser({
+        name: 'Ana',
+        email: authUser.email,
+        teamId: 'equipo',
+        role: 'Arquitecto',
+        password: 'ClaveTemporal123!',
+      }),
+    ).rejects.toBe(conflict);
+    expect(authApi.admin.deleteUser).toHaveBeenCalledWith(authUser.id);
+  });
+
   it('propaga createdBy interno al alta de personal sin exponerlo en Auth', async () => {
     const createPersonnel = jest
       .fn()

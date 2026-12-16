@@ -18,6 +18,7 @@ function query(data: unknown[] = [], error: unknown = null) {
     order: jest.fn().mockReturnThis(),
     or: jest.fn().mockReturnThis(),
     limit: jest.fn().mockReturnThis(),
+    range: jest.fn().mockReturnThis(),
     then: (resolve: (value: unknown) => unknown) =>
       Promise.resolve({ data, error }).then(resolve),
   };
@@ -47,6 +48,7 @@ describe('UserAdminRepository', () => {
       team_memberships: query([membership]),
       employee_absences: query(),
       team_rotation_events: query(),
+      sprint_user_stories: query(),
     };
     from = jest.fn((name: string) => tables[name]);
     listUsers = jest
@@ -251,24 +253,61 @@ describe('UserAdminRepository', () => {
     ]);
   });
 
-  it('relee el UUID del SM vigente sin cargar el contexto ni consultar Auth', async () => {
-    const teamId = '12345678-1234-4234-8234-123456789abc';
-    findTeamLeaders.mockResolvedValue({
-      architect: null,
-      scrumMaster: { id: 'sm-vigente' },
+  it('lee coberturas y HU de origen incluso al planificar un equipo nuevo', async () => {
+    tables.employee_absences = query([
+      { employee_id: 'otra', replacement_employee_id: 'p' },
+    ]);
+    tables.sprint_user_stories = query([
+      { code: 'HU-8', assigned_employee_id: 'p', sprints: { team_id: 't' } },
+    ]);
+    const ctx = await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: [],
+      forTeamPlan: true,
     });
-    await expect(repo.findCurrentScrumMasterId(teamId)).resolves.toBe(
-      'sm-vigente',
+    const ana = ctx.people.get('ana@x.com');
+    expect(ana?.onVacationOrCovering).toBe(true);
+    expect(ana?.activeStoriesByTeam?.get('t')).toEqual(['HU-8']);
+    expect(tables.employee_absences.or).toHaveBeenCalledWith(
+      'employee_id.in.(p),replacement_employee_id.in.(p)',
     );
-    findTeamLeaders.mockResolvedValue({ architect: null, scrumMaster: null });
-    await expect(repo.findCurrentScrumMasterId(teamId)).resolves.toBeNull();
-    findTeamLeaders.mockRejectedValue(new Error('Consulta no disponible'));
-    await expect(repo.findCurrentScrumMasterId(teamId)).rejects.toThrow(
-      'Consulta no disponible',
+  });
+
+  it('enlaza las historias activas con su sprint actual y filtra por su estado', async () => {
+    await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: [],
+      forTeamPlan: true,
+    });
+    expect(tables.sprint_user_stories.select).toHaveBeenCalledWith(
+      'code,assigned_employee_id,sprints!sprint_user_stories_sprint_id_fkey!inner(team_id)',
     );
-    expect(findTeamLeaders).toHaveBeenCalledWith(teamId);
-    expect(from).not.toHaveBeenCalled();
-    expect(listUsers).not.toHaveBeenCalled();
+    expect(tables.sprint_user_stories.in).toHaveBeenCalledWith(
+      'sprints.status',
+      ['planned', 'in_progress'],
+    );
+  });
+
+  it('carga las HU activas por persona y equipo al preparar un movimiento', async () => {
+    tables.sprint_user_stories = query([
+      { code: 'HU-4', assigned_employee_id: 'p', sprints: { team_id: 't' } },
+    ]);
+    const ctx = await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: ['t'],
+    });
+    expect(ctx.people.get('ana@x.com')?.activeStoriesByTeam?.get('t')).toEqual([
+      'HU-4',
+    ]);
+    expect(tables.sprint_user_stories.in).toHaveBeenCalledWith(
+      'sprints.status',
+      ['planned', 'in_progress'],
+    );
+    expect(tables.sprint_user_stories.not).toHaveBeenCalledWith(
+      'status',
+      'in',
+      '(completed,cancelled)',
+    );
   });
 
   it.each([

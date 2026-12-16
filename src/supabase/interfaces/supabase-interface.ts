@@ -13,6 +13,7 @@ export interface Team {
   id: string;
   name: string;
   uuid?: string;
+  status?: 'active' | 'inactive';
 }
 
 export interface Personnel {

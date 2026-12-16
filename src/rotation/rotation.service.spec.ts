@@ -35,6 +35,28 @@ describe('RotationService', () => {
     });
   });
 
+  it.each([
+    'MEMBER_HAS_ACTIVE_STORIES',
+    'PERSON_IS_LEADER',
+    'MEMBER_ON_VACATION',
+    'TEAM_INACTIVE',
+  ])('traduce %s al contrato de rotación', async (code) => {
+    dataService.manageEmployeeMovement.mockRejectedValueOnce({
+      code: 'P0001',
+      details: code,
+      message: 'Motivo',
+    });
+    await expect(
+      service.rotatePersonnel({
+        personnelId: 'employee-code',
+        sourceTeamId: 'alfa',
+        destinationTeamId: 'beta',
+      }),
+    ).rejects.toMatchObject({
+      response: { code, message: 'Motivo', statusCode: 409 },
+    });
+  });
+
   it('includes a multi-team employee in the vacation pool context', async () => {
     const multiTeamEmployee = {
       id: 'replacement-code',
@@ -72,6 +94,24 @@ describe('RotationService', () => {
         replacementId: 'replacement-code',
       }),
     );
+  });
+
+  it('devuelve 409 con el mensaje de la RPC si el reemplazo cambió al reintegrar', async () => {
+    const message = 'Cambió el reemplazo. Reintenta la reintegración.';
+    dataService.manageEmployeeMovement.mockRejectedValueOnce({
+      code: '40001',
+      message,
+    });
+    await expect(
+      service.reintegratePersonnel({
+        personnelId: 'employee-code',
+        sourceTeamId: 'pool-de-vacaciones',
+        destinationTeamId: 'gb-web',
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: '40001', statusCode: 409, message },
+    });
   });
 
   it('does not trust the legacy pool source when ending a vacation', async () => {

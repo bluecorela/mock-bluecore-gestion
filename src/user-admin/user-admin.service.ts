@@ -28,9 +28,9 @@ import {
   RoleRow,
   RowResult,
   UserAdminOperation,
+  UserAdminInput as Input,
   UserResult,
 } from './user-admin.types';
-type Input = CreateRow | RoleRow | MoveRow | DesignateRow;
 
 @Injectable()
 export class UserAdminService {
@@ -227,7 +227,7 @@ export class UserAdminService {
     );
     const ctx = await this.repository.loadContext({ emails, teamIds });
     // Las lecturas iniciales revelan los equipos actuales, necesarios para resolver
-    // el origen y advertir de líderes que conservan su designación.
+    // el origen y verificar sus cargos vigentes.
     const missing = [
       ...new Set([...ctx.people.values()].flatMap((person) => person.teamIds)),
     ].filter((id) => !ctx.teams.has(id));
@@ -357,8 +357,6 @@ export class UserAdminService {
       if (error instanceof BadRequestException) throw error;
       return { ...result, detalle: 'No se pudo consumir la confirmación' };
     }
-    let password: string | undefined;
-    let replacementDetail: string | undefined;
     try {
       const ctx =
         operation === 'user_role'
@@ -404,6 +402,28 @@ export class UserAdminService {
             'La designación cambió desde la vista previa; genera la vista previa de nuevo',
         };
       if (planned.noop) return { ...result, estado: 'omitida' };
+      return await this.execute(operation, planned, ctx, admin);
+    } catch (error) {
+      return { ...result, detalle: this.message(error) };
+    }
+  }
+
+  /** Ejecuta una fila resuelta por un flujo que ya verificó su confirmación. */
+  async execute(
+    operation: UserAdminOperation,
+    planned: PlannedRow<Input>,
+    ctx: PlanContext,
+    admin: AuthenticatedUser,
+  ): Promise<RowResult> {
+    const { input, resolvedDesignation } = planned;
+    const result: RowResult = {
+      row: planned.row,
+      correo: input.correo,
+      estado: 'falló',
+    };
+    let password: string | undefined;
+    let replacementDetail: string | undefined;
+    try {
       const person = ctx.people.get(input.correo);
       if (operation === 'user_create') {
         const row = input as CreateRow;
@@ -480,26 +500,43 @@ export class UserAdminService {
             ? (input as MoveRow).equipo_destino_id
             : (input as DesignateRow).equipo_id;
         const destinationTeam = ctx.teams.get(destinationId)!;
-        if (move) {
-          if (move.sourceTeamId) {
-            await this.rotation.rotatePersonnel(
-              {
-                personnelId: move.employeeId,
-                sourceTeamId: ctx.teams.get(move.sourceTeamId)!.code,
-                destinationTeamId: destinationTeam.code,
-              },
-              admin.supabaseUserId,
-            );
-          } else {
-            // Rotación exige origen; la edición de usuario ya incorpora a quien no tiene equipo.
-            const updated = await this.auth.updateUser(
-              move.employeeId,
-              { teamId: destinationTeam.code },
-              admin.supabaseUserId,
-            );
-            if (updated === null)
-              return { ...result, detalle: 'La persona ya no existe' };
+        let originDetail: string | undefined;
+        const source = move?.closeSourceLeader;
+        if (source) {
+          const closure = await this.organization.replaceTeamLeader(
+            source.teamId,
+            'scrum-master',
+            { employeeId: null },
+            admin,
+            { expectedLeaderId: source.employeeId },
+          );
+          const sourceName = ctx.teams.get(source.teamId)!.name;
+          if (closure.sourceLeaderChanged) {
+            originDetail = `El SM de ${sourceName} cambió durante la operación`;
+          } else if (closure.endedMemberships > 0) {
+            originDetail = `Cargo de Scrum Master de ${sourceName} cerrado`;
+            result.estado = 'cargo de origen cerrado, movimiento fallido';
           }
+        }
+        if (originDetail) result.detalle = originDetail;
+        if (move?.sourceTeamId) {
+          await this.rotation.rotatePersonnel(
+            {
+              personnelId: move.employeeId,
+              sourceTeamId: ctx.teams.get(move.sourceTeamId)!.code,
+              destinationTeamId: destinationTeam.code,
+            },
+            admin.supabaseUserId,
+          );
+        } else if (move) {
+          // Rotación exige origen. La edición existente incorpora a quien no tiene equipo.
+          const updated = await this.auth.updateUser(
+            move.employeeId,
+            { teamId: destinationTeam.code },
+            admin.supabaseUserId,
+          );
+          if (updated === null)
+            return { ...result, detalle: 'La persona ya no existe' };
         }
         const role =
           move?.designationRole ??
@@ -519,71 +556,28 @@ export class UserAdminService {
             );
           } catch (error) {
             if (!move) return { ...result, detalle: this.message(error) };
-            const source = move.closeSourceLeader;
-            let sourceStillAssigned = false;
-            let sourceReadFailed = false;
-            if (source) {
-              try {
-                sourceStillAssigned =
-                  (await this.repository.findCurrentScrumMasterId(
-                    source.teamId,
-                  )) === source.employeeId;
-              } catch {
-                sourceReadFailed = true;
-              }
-            }
-            const sourceName = source ? ctx.teams.get(source.teamId)!.name : '';
-            const pendingSource = sourceStillAssigned
-              ? `; además queda pendiente quitar el SM de ${sourceName} en Equipos`
-              : sourceReadFailed
-                ? `; además no se pudo verificar el SM de ${sourceName}: revísalo en Equipos`
-                : '';
-            const pendingSourceRemoval =
-              sourceStillAssigned || sourceReadFailed;
             return {
               ...result,
               estado: 'aplicado, designación fallida',
-              detalle: `Movimiento aplicado, designación fallida: ${this.message(error)}${pendingSource}`,
-              pendientes: pendingSourceRemoval
-                ? ['designar_lider', 'quitar_sm_origen']
-                : ['designar_lider'],
-            };
-          }
-        }
-        if (move?.closeSourceLeader) {
-          const source = move.closeSourceLeader;
-          try {
-            const closure = await this.organization.replaceTeamLeader(
-              source.teamId,
-              'scrum-master',
-              { employeeId: null },
-              admin,
-              { expectedLeaderId: source.employeeId },
-            );
-            if (closure.sourceLeaderChanged)
-              return this.applied(
-                result,
-                replacementDetail,
-                `El SM de ${ctx.teams.get(source.teamId)!.name} cambió durante la operación; no se modificó`,
-              );
-          } catch (error) {
-            return {
-              ...result,
-              estado: 'aplicado, cargo de origen sin cerrar',
               detalle: [
-                `Movimiento y designación aplicados, cargo de origen sin cerrar: ${this.message(error)}`,
-                replacementDetail,
+                `Movimiento aplicado, designación fallida: ${this.message(error)}`,
+                originDetail,
               ]
                 .filter(Boolean)
                 .join('; '),
-              pendientes: ['quitar_sm_origen'],
+              pendientes: ['designar_lider'],
             };
           }
         }
+        return this.applied(result, replacementDetail, originDetail);
       }
-      return this.applied(result, replacementDetail);
     } catch (error) {
-      return { ...result, detalle: this.message(error, password) };
+      return {
+        ...result,
+        detalle: [result.detalle, this.message(error, password)]
+          .filter(Boolean)
+          .join('; '),
+      };
     }
   }
   private applied(

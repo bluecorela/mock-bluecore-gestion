@@ -265,6 +265,67 @@ describe('SupabaseDataService: escritura de roles', () => {
     jest.spyOn(service, 'getPersonnelById').mockResolvedValue(null);
   });
 
+  it.each([
+    ['alta', 'create_employee_with_assignments'],
+    ['actualización directa', 'update_employee_with_assignments'],
+    ['edición con liderazgo', 'change_employee_role_with_leadership'],
+  ])('traduce TEAM_INACTIVE al hacer %s', async (operation, rpcName) => {
+    const message = 'El equipo Equipo está inactivo';
+    rpc.mockResolvedValue({
+      error: { code: 'P0001', details: 'TEAM_INACTIVE', message },
+    });
+    const teamId = 'equipo';
+    const result =
+      operation === 'alta'
+        ? service.createPersonnel({
+            name: 'Ana',
+            email: 'ana@example.com',
+            role: 'Ingeniero de QA',
+            teamId,
+            status: 'activo',
+          })
+        : operation === 'actualización directa'
+          ? service.updatePersonnel('empleado-id', { teamId })
+          : service.changePersonnelRole('empleado-id', { teamId });
+    await expect(result).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'TEAM_INACTIVE', message, statusCode: 409 },
+    });
+    expect(rpc).toHaveBeenCalledWith(
+      rpcName,
+      expect.objectContaining({
+        p_payload: expect.objectContaining({ teamCode: teamId }),
+      }),
+    );
+  });
+
+  it('devuelve 409 con el mensaje de la RPC al editar el liderazgo de un usuario', async () => {
+    const message = 'Cambió el liderazgo del equipo. Reintenta la operación.';
+    rpc.mockResolvedValue({ data: null, error: { code: '40001', message } });
+    await expect(
+      service.changePersonnelRole('empleado-id', { role: 'Arquitecto' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: '40001', statusCode: 409, message },
+    });
+  });
+
+  it('conserva los códigos originales de liderazgo en la edición', async () => {
+    rpc.mockResolvedValue({
+      error: {
+        code: 'P0001',
+        details: 'LEADER_CHANGED',
+        message: 'El líder cambió',
+      },
+    });
+    await expect(
+      service.changePersonnelRole('empleado-id', { role: 'Arquitecto' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'LEADER_CHANGED', statusCode: 409 },
+    });
+  });
+
   it.each(['Pasante', 'Creador de Bienestar'])(
     'rechaza el rol histórico %s en las escrituras públicas',
     async (role) => {

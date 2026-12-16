@@ -96,7 +96,7 @@ export const userDescriptions = {
     files +
     leaders +
     replacement +
-    ' Designa al líder; si no es integrante, también lo mueve al equipo y, si era SM del origen, deja de serlo.',
+    ' Designa al líder. Si debe moverlo y es SM del origen, cierra primero ese cargo.',
   listar_usuarios:
     'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos y los equipos que lidera (campo lidera).',
 };
@@ -114,7 +114,6 @@ const suggestions: Record<
 > = {
   reenviar_correo: 'Reenvía el correo desde la web',
   designar_lider: 'Usa designar_lider',
-  quitar_sm_origen: 'Quita el SM del equipo de origen en Equipos',
 };
 
 export function createUserTools(
@@ -200,7 +199,11 @@ export function createUserTools(
         results.push({ ...result, row: i + 1 });
       }
       const retry = results
-        .filter((row) => row.estado === 'falló')
+        .filter(
+          (row) =>
+            row.estado === 'falló' ||
+            row.estado === 'cargo de origen cerrado, movimiento fallido',
+        )
         .map((row) => row.correo);
       const followup = results
         .filter((row) => row.pendientes?.length)

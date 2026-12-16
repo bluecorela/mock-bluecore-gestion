@@ -216,7 +216,7 @@ export class OtoService {
   }
 
   async getAdminOverview() {
-    const teams = await this.supabaseDataService.getTeams();
+    const teams = await this.supabaseDataService.getTeams(false, true);
     const teamSummaries = await Promise.all(
       teams.map(async (team) => {
         const evaluations = await this.getHistory(team.id);

@@ -15,6 +15,8 @@ export type LoadOperation =
   | 'stories_bulk'
   | 'sprint_create'
   | 'story_update'
+  | 'team_create'
+  | 'team_edit'
   | UserAdminOperation;
 
 type LoadInput = {
@@ -113,6 +115,8 @@ export class LoadConfirmationService {
           'user_role',
           'user_move',
           'leader_designate',
+          'team_create',
+          'team_edit',
         ].includes(p.op) ||
         typeof p.sub !== 'string' ||
         typeof p.target !== 'string' ||

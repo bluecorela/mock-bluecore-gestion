@@ -87,7 +87,9 @@ export class OtoController {
     @Body() data: CreateOtoEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.dataService.assertLegacyTeamAccess(data.teamId, user);
+    await this.dataService.assertLegacyTeamAccess(data.teamId, user, {
+      write: true,
+    });
     return this.otoService.save({ ...data, evaluatorName: user.name! });
   }
 

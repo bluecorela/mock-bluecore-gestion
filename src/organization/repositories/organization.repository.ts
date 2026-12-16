@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
 } from '@nestjs/common';
 import { leaderExceptionFromSupabase } from '../../auth/leader-error-codes';
+import { teamExceptionFromSupabase } from '../../team-admin/team-error-codes';
 import { SupabaseClient } from '../../supabase/supabase.client';
 import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
@@ -216,6 +217,7 @@ export class OrganizationRepository {
       .getV2Client()
       .from('teams')
       .select('*')
+      .eq('status', 'active')
       .is('deleted_at', null)
       .order('name');
 
@@ -282,6 +284,7 @@ export class OrganizationRepository {
       .from('teams')
       .select('*')
       .in('id', teamIds)
+      .eq('status', 'active')
       .is('deleted_at', null)
       .order('name');
     if (error) this.throwDatabaseError('teams', error);
@@ -812,6 +815,10 @@ export class OrganizationRepository {
     resource: string,
     error: { code?: string; message?: string },
   ): never {
+    if (error.code === '40001') {
+      const conflict = teamExceptionFromSupabase(error);
+      if (conflict) throw conflict;
+    }
     if (error.code === 'P0001') {
       throw new BadRequestException(error.message);
     }

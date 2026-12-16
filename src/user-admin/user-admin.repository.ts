@@ -6,7 +6,8 @@ import {
 import { SupabaseClient } from '../supabase/supabase.client';
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
 import type { EmployeeSummary } from '../organization/interfaces/organization.interface';
-import { normalizeEmail } from './user-admin.planner';
+import { normalizeEmail } from '../organization/person-resolver';
+import { roleNames } from '../organization/role-names';
 import type {
   Person,
   PlanContext,
@@ -33,6 +34,7 @@ interface MembershipRow {
 }
 interface AbsenceRow {
   employee_id: string;
+  replacement_employee_id?: string | null;
 }
 interface EventRow {
   employee_id: string;
@@ -46,15 +48,6 @@ interface TeamRow {
   name: string;
   status: string;
 }
-const roleNames: Record<string, string> = {
-  ADMIN: 'Admin',
-  ARCHITECT: 'Arquitecto',
-  SCRUM_MASTER: 'Scrum Master',
-  SOFTWARE_ENGINEER: 'Ingeniero de Software',
-  QA_ENGINEER: 'Ingeniero de QA',
-  WELLBEING_CREATOR: 'Creador de Bienestar',
-  INTERN: 'Pasante',
-};
 
 @Injectable()
 export class UserAdminRepository {
@@ -65,7 +58,7 @@ export class UserAdminRepository {
 
   async consumeConfirmation(
     id: string,
-    operation: UserAdminOperation,
+    operation: UserAdminOperation | 'team_create' | 'team_edit',
     employeeId: string | null,
   ): Promise<void> {
     const { error } = await this.supabaseClient
@@ -86,6 +79,7 @@ export class UserAdminRepository {
     emails: string[];
     teamIds: string[];
     forRoleChange?: boolean;
+    forTeamPlan?: boolean;
   }): Promise<PlanContext> {
     const emails = [...new Set(input.emails.map(normalizeEmail))];
     const teamIds = [...new Set(input.teamIds)];
@@ -116,9 +110,48 @@ export class UserAdminRepository {
     const { persons } = await this.loadPeople(
       employees,
       !input.forRoleChange,
-      input.forRoleChange,
+      input.forRoleChange || input.forTeamPlan,
+      input.forTeamPlan,
     );
     const peopleById = new Map(persons.map((person) => [person.id, person]));
+    if (
+      !input.forRoleChange &&
+      persons.length &&
+      (teamIds.length || input.forTeamPlan)
+    ) {
+      type ActiveStory = {
+        code: string;
+        assigned_employee_id: string;
+        sprints: { team_id: string };
+      };
+      // Paginar para no ocultar historias al alcanzar el límite de PostgREST.
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const stories = this.rows<ActiveStory>(
+          await database
+            .from('sprint_user_stories')
+            .select(
+              'code,assigned_employee_id,sprints!sprint_user_stories_sprint_id_fkey!inner(team_id)',
+            )
+            .in('assigned_employee_id', [...peopleById.keys()])
+            .in('sprints.status', ['planned', 'in_progress'])
+            .not('status', 'in', '(completed,cancelled)')
+            .order('code')
+            .order('id')
+            .range(offset, offset + pageSize - 1),
+          'historias activas',
+        );
+        for (const story of stories) {
+          const person = peopleById.get(story.assigned_employee_id);
+          if (!person) continue;
+          const byTeam = (person.activeStoriesByTeam ??= new Map());
+          const codes = byTeam.get(story.sprints.team_id) ?? [];
+          codes.push(story.code);
+          byTeam.set(story.sprints.team_id, codes);
+        }
+        if (stories.length < pageSize) break;
+      }
+    }
     const ambiguousEmails = new Set<string>();
     for (const person of peopleById.values()) {
       if (people.has(person.email)) ambiguousEmails.add(person.email);
@@ -191,11 +224,6 @@ export class UserAdminRepository {
     return { people, teams, ambiguousEmails };
   }
 
-  async findCurrentScrumMasterId(teamId: string): Promise<string | null> {
-    const leaders = await this.organizationRepository.findTeamLeaders(teamId);
-    return leaders.scrumMaster?.id ?? null;
-  }
-
   async findUsers(q: {
     texto?: string;
     equipo_id?: string;
@@ -231,6 +259,7 @@ export class UserAdminRepository {
       await database
         .from('teams')
         .select('id,code,name,status')
+        .eq('status', 'active')
         .is('deleted_at', null),
       'equipos',
     );
@@ -263,6 +292,7 @@ export class UserAdminRepository {
     employees: EmployeeRow[],
     withMovements = true,
     forRoleChange = false,
+    includeReplacementAbsences = false,
   ) {
     if (!employees.length)
       return { persons: [] as Person[], memberships: [] as MembershipRow[] };
@@ -286,6 +316,8 @@ export class UserAdminRepository {
       database
         .from('team_memberships')
         .select('employee_id,team_id,teams!inner(id,name)')
+        .eq('teams.status', 'active')
+        .is('teams.deleted_at', null)
         .in('employee_id', ids)
         .eq('is_active', true)
         .order('started_at', { ascending: false }),
@@ -298,12 +330,16 @@ export class UserAdminRepository {
     let absences: AbsenceRow[] = [];
     let events: EventRow[] = [];
     if (withMovements) {
+      const absenceQuery = database
+        .from('employee_absences')
+        .select('employee_id,replacement_employee_id')
+        .eq('status', 'active');
       const [absenceResult, eventResult] = await Promise.all([
-        database
-          .from('employee_absences')
-          .select('employee_id')
-          .in('employee_id', ids)
-          .eq('status', 'active'),
+        includeReplacementAbsences
+          ? absenceQuery.or(
+              `employee_id.in.(${ids.join(',')}),replacement_employee_id.in.(${ids.join(',')})`,
+            )
+          : absenceQuery.in('employee_id', ids),
         database
           .from('team_rotation_events')
           .select('employee_id,event_type,from_team_id,to_team_id')
@@ -362,8 +398,11 @@ export class UserAdminRepository {
         authOnly: false,
         inactive: employee.status !== undefined && employee.status !== 'active',
         onVacationOrCovering:
-          absences.some((row) => row.employee_id === employee.id) ||
-          teamIds.some((id) => latestByTeam.get(id) === 'assignment'),
+          absences.some(
+            (row) =>
+              row.employee_id === employee.id ||
+              row.replacement_employee_id === employee.id,
+          ) || teamIds.some((id) => latestByTeam.get(id) === 'assignment'),
       };
     });
     return { persons, memberships };

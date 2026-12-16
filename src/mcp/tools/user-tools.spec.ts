@@ -285,12 +285,6 @@ it.each([
     'designar_lider',
   ],
   [
-    'aplicado, cargo de origen sin cerrar',
-    'quitar_sm_origen',
-    'Quita el SM del equipo de origen en Equipos',
-    'Usa designar_lider',
-  ],
-  [
     'creada, designación fallida',
     'designar_lider',
     'Usa designar_lider',
@@ -359,48 +353,40 @@ it('designar acepta y valida el origen UUID', () => {
   ).toBe(false);
 });
 
-it.each([false, true])(
-  'informa el cierre de SM pendiente tras designación fallida: %s',
-  async (pendingSource) => {
-    const { tools, post } = setup();
-    const row = {
-      correo: usuarios[0].correo,
-      rol: 'Arquitecto' as const,
-      equipo_id: id,
-    };
-    post.mockResolvedValueOnce({
-      errors: 0,
-      rows: [
-        {
-          row: 1,
-          action: 'designar',
-          summary: 'Mover y designar',
-          errors: [],
-          warnings: [],
-          confirmationToken: 'firmado',
-          expiresAt: new Date(Date.now() + 60000).toISOString(),
-        },
-      ],
-    });
-    await tools.designar_lider(row);
-    post.mockResolvedValueOnce({
-      row: 1,
-      correo: row.correo,
-      estado: 'aplicado, designación fallida',
-      // El texto del detalle no decide el pendiente; solo el campo pendientes.
-      detalle: 'Movimiento aplicado, designación fallida: No disponible',
-      pendientes: pendingSource
-        ? ['designar_lider', 'quitar_sm_origen']
-        : ['designar_lider'],
-    });
-    const result = await tools.designar_lider({ ...row, confirmar: true });
-    const pending = result.content[0].text.split('Pendientes: ')[1];
-    expect(pending).toContain('Usa designar_lider');
-    expect(
-      pending.includes('Quita el SM del equipo de origen en Equipos'),
-    ).toBe(pendingSource);
-  },
-);
+it('indica cómo reintentar la designación si el movimiento ya se aplicó', async () => {
+  const { tools, post } = setup();
+  const row = {
+    correo: usuarios[0].correo,
+    rol: 'Arquitecto' as const,
+    equipo_id: id,
+  };
+  post.mockResolvedValueOnce({
+    errors: 0,
+    rows: [
+      {
+        row: 1,
+        action: 'designar',
+        summary: 'Mover y designar',
+        errors: [],
+        warnings: [],
+        confirmationToken: 'firmado',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ],
+  });
+  await tools.designar_lider(row);
+  post.mockResolvedValueOnce({
+    row: 1,
+    correo: row.correo,
+    estado: 'aplicado, designación fallida',
+    detalle: 'Movimiento aplicado, designación fallida: No disponible',
+    pendientes: ['designar_lider'],
+  });
+  const result = await tools.designar_lider({ ...row, confirmar: true });
+  expect(result.content[0].text).toContain(
+    `Pendientes: ${row.correo}: aplicado, designación fallida. Usa designar_lider.`,
+  );
+});
 it('describe los equipos liderados en listar_usuarios', () => {
   expect(userDescriptions.listar_usuarios).toContain(
     'equipos que lidera (campo lidera)',

@@ -39,7 +39,6 @@ describe('UserAdminService', () => {
     loadContext: jest.fn(),
     findUsers: jest.fn(),
     consumeConfirmation: jest.fn(),
-    findCurrentScrumMasterId: jest.fn(),
   };
   const auth = {
     createUser: jest.fn(),
@@ -729,17 +728,27 @@ describe('UserAdminService', () => {
         };
         ctx.people.set(input.correo, sm);
         ctx.teams.get('A')!.leaders.scrumMaster = sm;
-        repo.findCurrentScrumMasterId.mockResolvedValue(sm.id);
       });
-      it('rota, designa y cierra en orden con auditoría', async () => {
+      it('cierra el cargo, rota y designa en ese orden', async () => {
+        org.replaceTeamLeader.mockResolvedValueOnce({ endedMemberships: 1 });
         expect(
           await apply((await preview()).rows[0].confirmationToken!),
-        ).toMatchObject({ estado: 'aplicado' });
+        ).toMatchObject({
+          estado: 'aplicado',
+          detalle: 'Cargo de Scrum Master de A cerrado',
+        });
         expect(rotation.rotatePersonnel).toHaveBeenCalledWith(
           { personnelId: 'ana', sourceTeamId: 'A', destinationTeamId: 'B' },
           'admin',
         );
         expect(org.replaceTeamLeader.mock.calls).toEqual([
+          [
+            'A',
+            'scrum-master',
+            { employeeId: null },
+            admin,
+            { expectedLeaderId: 'ana' },
+          ],
           [
             'B',
             'scrum-master',
@@ -747,209 +756,88 @@ describe('UserAdminService', () => {
             admin,
             { expectedLeaderId: null },
           ],
-          [
-            'A',
-            'scrum-master',
-            { employeeId: null },
-            admin,
-            { expectedLeaderId: 'ana' },
-          ],
         ]);
-        expect(
-          rotation.rotatePersonnel.mock.invocationCallOrder[0],
-        ).toBeLessThan(org.replaceTeamLeader.mock.invocationCallOrder[0]);
-        expect(org.replaceTeamLeader.mock.invocationCallOrder[0]).toBeLessThan(
-          org.replaceTeamLeader.mock.invocationCallOrder[1],
-        );
-        expect(repo.findCurrentScrumMasterId).not.toHaveBeenCalled();
+        const [close, designate] =
+          org.replaceTeamLeader.mock.invocationCallOrder;
+        const [rotate] = rotation.rotatePersonnel.mock.invocationCallOrder;
+        expect(close).toBeLessThan(rotate);
+        expect(rotate).toBeLessThan(designate);
       });
-      it.each([true, false])(
-        'el cierre confirmado resuelve un cambio de SM en origen (hay reemplazo: %s)',
-        async (sourceLeaderChanged) => {
-          const token = (await preview()).rows[0].confirmationToken!;
-          org.replaceTeamLeader
-            .mockResolvedValueOnce({})
-            .mockResolvedValueOnce({ sourceLeaderChanged });
 
-          const result = await apply(token);
-          expect(result.estado).toBe('aplicado');
-          expect(result.detalle).toBe(
-            sourceLeaderChanged
-              ? 'El SM de A cambió durante la operación; no se modificó'
-              : undefined,
-          );
-          expect(result.pendientes).toBeUndefined();
-          expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
-          expect(org.replaceTeamLeader).toHaveBeenNthCalledWith(
-            2,
-            'A',
-            'scrum-master',
-            { employeeId: null },
-            admin,
-            { expectedLeaderId: 'ana' },
-          );
-          expect(repo.findCurrentScrumMasterId).not.toHaveBeenCalled();
-        },
-      );
-      it.each(['sin cambios', 'otro SM', 'sin titular', 'error de relectura'])(
-        'designación fallida con origen: %s',
-        async (current) => {
-          const token = (await preview()).rows[0].confirmationToken!;
-          org.replaceTeamLeader.mockImplementationOnce(() => {
-            if (current === 'error de relectura')
-              repo.findCurrentScrumMasterId.mockRejectedValue(
-                new Error('Consulta no disponible'),
-              );
-            else
-              repo.findCurrentScrumMasterId.mockResolvedValue(
-                current === 'sin cambios'
-                  ? 'ana'
-                  : current === 'otro SM'
-                    ? 'nuevo-sm'
-                    : null,
-              );
-            return Promise.reject(new Error('Designación no disponible'));
-          });
+      it('conserva un nuevo SM del origen y continúa el movimiento', async () => {
+        org.replaceTeamLeader.mockResolvedValueOnce({
+          sourceLeaderChanged: true,
+        });
+        expect(
+          await apply((await preview()).rows[0].confirmationToken!),
+        ).toMatchObject({
+          estado: 'aplicado',
+          detalle: 'El SM de A cambió durante la operación',
+        });
+        expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
+      });
 
-          const result = await apply(token);
-          const pendingSource = current === 'sin cambios';
-          const sourceReadFailed = current === 'error de relectura';
-          expect(result).toMatchObject({
-            estado: 'aplicado, designación fallida',
-            pendientes:
-              pendingSource || sourceReadFailed
-                ? ['designar_lider', 'quitar_sm_origen']
-                : ['designar_lider'],
-            detalle:
-              'Movimiento aplicado, designación fallida: Designación no disponible' +
-              (pendingSource
-                ? '; además queda pendiente quitar el SM de A en Equipos'
-                : sourceReadFailed
-                  ? '; además no se pudo verificar el SM de A: revísalo en Equipos'
-                  : ''),
-          });
-          expect(repo.findCurrentScrumMasterId).toHaveBeenCalledTimes(1);
-          expect(repo.findCurrentScrumMasterId).toHaveBeenCalledWith('A');
-          expect(
-            org.replaceTeamLeader.mock.invocationCallOrder[0],
-          ).toBeLessThan(
-            repo.findCurrentScrumMasterId.mock.invocationCallOrder[0],
-          );
-          expect(rotation.rotatePersonnel).toHaveBeenCalledTimes(1);
-          expect(org.replaceTeamLeader.mock.calls).toEqual([
-            [
-              'B',
-              'scrum-master',
-              { employeeId: 'ana' },
-              admin,
-              { expectedLeaderId: null },
-            ],
-          ]);
-        },
-      );
-      it.each(['sin cambios', 'otro SM', 'sin titular', 'error de relectura'])(
-        'no reemplaza Admin y conserva pendientes según origen: %s',
-        async (current) => {
-          const token = (await preview()).rows[0].confirmationToken!;
-          rotation.rotatePersonnel.mockImplementationOnce(() => {
-            if (current === 'error de relectura')
-              repo.findCurrentScrumMasterId.mockRejectedValue(
-                new Error('Consulta no disponible'),
-              );
-            else
-              repo.findCurrentScrumMasterId.mockResolvedValue(
-                current === 'sin cambios'
-                  ? 'ana'
-                  : current === 'otro SM'
-                    ? 'otro'
-                    : null,
-              );
-            return Promise.resolve();
-          });
-          org.replaceTeamLeader.mockRejectedValueOnce(
-            new Error('El líder actual de B es Admin; cámbialo desde la web'),
-          );
-          expect(await apply(token)).toMatchObject({
-            estado: 'aplicado, designación fallida',
-            detalle:
-              'Movimiento aplicado, designación fallida: El líder actual de B es Admin; cámbialo desde la web' +
-              (current === 'sin cambios'
-                ? '; además queda pendiente quitar el SM de A en Equipos'
-                : current === 'error de relectura'
-                  ? '; además no se pudo verificar el SM de A: revísalo en Equipos'
-                  : ''),
-            pendientes:
-              current === 'sin cambios' || current === 'error de relectura'
-                ? ['designar_lider', 'quitar_sm_origen']
-                : ['designar_lider'],
-          });
-          expect(repo.findCurrentScrumMasterId).toHaveBeenCalledTimes(1);
-          expect(repo.findCurrentScrumMasterId).toHaveBeenCalledWith('A');
-          expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
-        },
-      );
-      it.each([1, 2, 3])(
-        'conserva el resultado parcial al fallar paso %s',
-        async (step) => {
-          const token = (await preview()).rows[0].confirmationToken!;
-          if (step === 1)
-            rotation.rotatePersonnel.mockRejectedValue(
-              new Error('Movimiento no disponible'),
-            );
-          else if (step === 2)
-            org.replaceTeamLeader.mockRejectedValueOnce(
-              new Error('Designación no disponible'),
-            );
-          else
-            org.replaceTeamLeader
-              .mockResolvedValueOnce({})
-              .mockRejectedValueOnce(new Error('Cierre no disponible'));
-          const result = await apply(token);
-          expect(result.estado).toBe(
-            step === 1
-              ? 'falló'
-              : step === 2
-                ? 'aplicado, designación fallida'
-                : 'aplicado, cargo de origen sin cerrar',
-          );
-          expect(result.detalle).toContain('no disponible');
-          if (step === 2)
-            expect(result.detalle).toContain(
-              '; además queda pendiente quitar el SM de A en Equipos',
-            );
-          expect(result.pendientes).toEqual(
-            step === 1
-              ? undefined
-              : step === 2
-                ? ['designar_lider', 'quitar_sm_origen']
-                : ['quitar_sm_origen'],
-          );
-          expect(org.replaceTeamLeader).toHaveBeenCalledTimes(step - 1);
-        },
-      );
-      it.each(['cambio de SM', 'fallo del cierre'])(
-        'conserva el reemplazo en el detalle tras %s',
-        async (kind) => {
-          ctx.teams.get('B')!.leaders.scrumMaster = {
-            ...person,
-            id: 'anterior',
-            name: 'Luis',
-          };
-          const token = (await preview()).rows[0].confirmationToken!;
-          if (kind === 'cambio de SM')
-            org.replaceTeamLeader
-              .mockResolvedValueOnce({})
-              .mockResolvedValueOnce({ sourceLeaderChanged: true });
-          else
-            org.replaceTeamLeader
-              .mockResolvedValueOnce({})
-              .mockRejectedValueOnce(new Error('Cierre no disponible'));
-          const result = await apply(token);
-          expect(result.detalle).toContain(
-            'Reemplazó a Luis como Scrum Master',
-          );
-        },
-      );
+      it('detiene la operación si falla el cierre', async () => {
+        org.replaceTeamLeader.mockRejectedValueOnce(
+          new Error('Cierre no disponible'),
+        );
+        expect(
+          await apply((await preview()).rows[0].confirmationToken!),
+        ).toMatchObject({
+          estado: 'falló',
+          detalle: 'Cierre no disponible',
+        });
+        expect(rotation.rotatePersonnel).not.toHaveBeenCalled();
+        expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
+      });
+
+      it('informa el cierre aplicado cuando falla el movimiento', async () => {
+        org.replaceTeamLeader.mockResolvedValueOnce({ endedMemberships: 1 });
+        rotation.rotatePersonnel.mockRejectedValueOnce(
+          new Error('Movimiento no disponible'),
+        );
+        expect(
+          await apply((await preview()).rows[0].confirmationToken!),
+        ).toMatchObject({
+          estado: 'cargo de origen cerrado, movimiento fallido',
+          detalle: expect.stringMatching(
+            /Cargo de Scrum Master de A cerrado.*Movimiento no disponible/,
+          ),
+        });
+        expect(org.replaceTeamLeader).toHaveBeenCalledTimes(1);
+      });
+
+      it('informa cierre y movimiento aplicados cuando falla la designación', async () => {
+        org.replaceTeamLeader
+          .mockResolvedValueOnce({ endedMemberships: 1 })
+          .mockRejectedValueOnce(new Error('Designación no disponible'));
+        expect(
+          await apply((await preview()).rows[0].confirmationToken!),
+        ).toMatchObject({
+          estado: 'aplicado, designación fallida',
+          detalle: expect.stringMatching(
+            /Movimiento aplicado.*Designación no disponible.*Cargo de Scrum Master de A cerrado/,
+          ),
+          pendientes: ['designar_lider'],
+        });
+      });
+
+      it('informa a quién reemplazó al designar en el destino', async () => {
+        ctx.teams.get('B')!.leaders.scrumMaster = {
+          ...person,
+          id: 'anterior',
+          name: 'Luis',
+        };
+        org.replaceTeamLeader.mockResolvedValueOnce({ endedMemberships: 1 });
+        expect(
+          await apply((await preview()).rows[0].confirmationToken!),
+        ).toMatchObject({
+          estado: 'aplicado',
+          detalle: expect.stringMatching(
+            /Reemplazó a Luis.*Cargo de Scrum Master de A cerrado/,
+          ),
+        });
+      });
       it('rechaza si cambia el cierre del origen', async () => {
         const token = (await preview()).rows[0].confirmationToken!;
         ctx.teams.get('A')!.leaders.scrumMaster = null;

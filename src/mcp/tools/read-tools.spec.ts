@@ -94,7 +94,12 @@ it('solo devuelve proyectos de asignaciones sin fecha de fin', async () => {
   expect(
     JSON.parse((await createReadTools(api).listar_equipos()).content[0].text),
   ).toEqual([
-    { id: 't', nombre: 'Equipo', proyectos: [{ id: 'p', nombre: 'Activo' }] },
+    {
+      id: 't',
+      nombre: 'Equipo',
+      estado: 'activo',
+      proyectos: [{ id: 'p', nombre: 'Activo' }],
+    },
   ]);
 });
 
@@ -245,8 +250,13 @@ it('conserva los equipos cuya organización falla con ApiError', async () => {
     ),
   ).listar_equipos();
   expect(JSON.parse(result.content[0].text)).toEqual([
-    { id: 'a', nombre: 'A', proyectos: [] },
-    { id: 'b', nombre: 'B', proyectos: [{ id: 'p', nombre: 'Proyecto' }] },
+    { id: 'a', nombre: 'A', estado: 'activo', proyectos: [] },
+    {
+      id: 'b',
+      nombre: 'B',
+      estado: 'activo',
+      proyectos: [{ id: 'p', nombre: 'Proyecto' }],
+    },
   ]);
 });
 

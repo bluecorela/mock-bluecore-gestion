@@ -15,6 +15,12 @@ import {
   userDescriptions,
 } from './tools/user-tools';
 
+import {
+  createTeamTools,
+  teamDescriptions,
+  teamSchemas,
+} from './tools/team-tools';
+
 export function createServer(
   api: InternalApi,
   me: { role: string | null; supabaseUserId: string },
@@ -24,7 +30,8 @@ export function createServer(
     name: 'bluecore-gestion-mcp',
     version: '0.1.0',
   });
-  const tools = createReadTools(api);
+  const admin = me.role === 'Admin';
+  const tools = createReadTools(api, admin);
   const writes = createWriteTools(api, cache, me.supabaseUserId);
   server.registerTool(
     'cargar_historias',
@@ -55,8 +62,10 @@ export function createServer(
   server.registerTool(
     'listar_equipos',
     {
-      description: 'Lista tus equipos y los proyectos con asignación activa.',
-      inputSchema: {},
+      description: admin
+        ? 'Lista tus equipos, su estado y los proyectos con asignación activa. Usa incluir_inactivos para agregar equipos inactivos.'
+        : 'Lista tus equipos, su estado y los proyectos con asignación activa.',
+      inputSchema: admin ? { incluir_inactivos: z.boolean().optional() } : {},
     },
     tools.listar_equipos,
   );
@@ -77,7 +86,24 @@ export function createServer(
     },
     tools.listar_historias,
   );
-  if (me.role === 'Admin') {
+  if (admin) {
+    const teams = createTeamTools(api, cache, me.supabaseUserId);
+    server.registerTool(
+      'crear_equipo',
+      {
+        description: teamDescriptions.crear_equipo,
+        inputSchema: teamSchemas.crear_equipo.shape,
+      },
+      teams.crear_equipo,
+    );
+    server.registerTool(
+      'editar_equipo',
+      {
+        description: teamDescriptions.editar_equipo,
+        inputSchema: teamSchemas.editar_equipo.shape,
+      },
+      teams.editar_equipo,
+    );
     const users = createUserTools(api, cache, me.supabaseUserId);
     server.registerTool(
       'crear_usuarios',
