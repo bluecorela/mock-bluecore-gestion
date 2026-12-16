@@ -1,3 +1,4 @@
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { BadRequestException } from '@nestjs/common';
 import { SprintsService } from '../sprints/services/sprints.service';
 import { TeamsService } from './teams.service';
@@ -16,6 +17,7 @@ describe('TeamsService', () => {
     getTeam: jest.fn(),
     getEmployeeByTeam: jest.fn(),
     findLegacyTeamsForUser: jest.fn(),
+    findLedTeams: jest.fn().mockResolvedValue([]),
     getSprintsByTeam: jest.fn(),
     getRotationHistory: jest.fn(),
     getSprintEvaluationStatus: jest.fn(),
@@ -173,7 +175,9 @@ describe('TeamsService', () => {
       ]);
 
       try {
-        const result = await service.getHomeDashboard('team-a');
+        const result = await service.getHomeDashboard('team-a', {
+          role: 'Admin',
+        } as AuthenticatedUser);
         expect(result?.currentSprint?.id).toBe(id);
         expect(sprintsService.today).toHaveBeenCalled();
       } finally {
@@ -181,10 +185,72 @@ describe('TeamsService', () => {
       }
     });
 
+    it.each([
+      ['sin designación', [], false],
+      [
+        'Arquitecto designado',
+        [
+          {
+            id: 'a',
+            code: 'team-a',
+            name: 'Team A',
+            role: 'ARCHITECT' as const,
+          },
+        ],
+        true,
+      ],
+      [
+        'SM designado',
+        [
+          {
+            id: 'a',
+            code: 'team-a',
+            name: 'Team A',
+            role: 'SCRUM_MASTER' as const,
+          },
+        ],
+        true,
+      ],
+    ])(
+      'protege puntajes y comentarios en Inicio para %s',
+      async (_description, ledTeams, visible) => {
+        jest.mocked(dataService.findLedTeams).mockResolvedValueOnce(ledTeams);
+        const member = {
+          name: 'Ana',
+          total_final: 91,
+          comments: 'Comentario privado',
+        };
+        const barChart = { labels: ['Ana'], datasets: [{ data: [91] }] };
+        const lineChart = { labels: ['sprint-1'], values: [91] };
+        jest.mocked(service.getDashboardData).mockResolvedValueOnce({
+          stats: { averagePerformance: 91 },
+          sprints: [{ id: 'sprint-1', members: [member] }],
+          charts: { barChart, lineChart },
+        } as never);
+        const result = await service.getHomeDashboard('team-a', {
+          role: 'Arquitecto',
+          employeeId: 'employee',
+        } as AuthenticatedUser);
+        expect(result?.stats).toMatchObject({ averagePerformance: 91 });
+        expect(result?.charts?.lineChart).toEqual(lineChart);
+        for (const charts of [result?.charts, result?.performanceCharts]) {
+          if (visible) expect(charts).toHaveProperty('barChart', barChart);
+          else expect(charts).not.toHaveProperty('barChart');
+        }
+        if (visible)
+          expect(result?.sprints[0]).toHaveProperty('members', [member]);
+        else expect(result?.sprints[0]).not.toHaveProperty('members');
+      },
+    );
+
     it('incluye las iniciativas del equipo', async () => {
       const initiatives = { active: [{ id: 'initiative' }], finished: [] };
       sprintsService.findHomeInitiatives.mockResolvedValue(initiatives);
-      expect(await service.getHomeDashboard('team-a')).toMatchObject({
+      expect(
+        await service.getHomeDashboard('team-a', {
+          role: 'Admin',
+        } as AuthenticatedUser),
+      ).toMatchObject({
         initiatives,
       });
       expect(sprintsService.findHomeInitiatives).toHaveBeenCalledWith('team-a');
@@ -196,7 +262,11 @@ describe('TeamsService', () => {
         .spyOn(console, 'warn')
         .mockImplementation(() => undefined);
       sprintsService.findHomeInitiatives.mockRejectedValue(error);
-      expect(await service.getHomeDashboard('team-a')).toMatchObject({
+      expect(
+        await service.getHomeDashboard('team-a', {
+          role: 'Admin',
+        } as AuthenticatedUser),
+      ).toMatchObject({
         team: { id: 'team-a' },
         initiatives: null,
       });
@@ -225,10 +295,26 @@ describe('TeamsService', () => {
     ]);
   });
 
-  it('includes team UUIDs and the selected team UUID in Home context', async () => {
+  it('prioriza el equipo liderado y conserva los UUID de Inicio', async () => {
+    jest.mocked(dataService.findLedTeams).mockResolvedValueOnce([
+      {
+        id: 'beta',
+        code: 'local-beta',
+        name: 'Local Beta',
+        role: 'ARCHITECT',
+      },
+    ]);
     jest.spyOn(dataService, 'findLegacyTeamsForUser').mockResolvedValue([
-      { id: 'local-alfa', uuid: '00000000-0000-4000-8000-000000000001', name: 'Local Alfa' },
-      { id: 'local-beta', uuid: '00000000-0000-4000-8000-000000000002', name: 'Local Beta' },
+      {
+        id: 'local-alfa',
+        uuid: '00000000-0000-4000-8000-000000000001',
+        name: 'Local Alfa',
+      },
+      {
+        id: 'local-beta',
+        uuid: '00000000-0000-4000-8000-000000000002',
+        name: 'Local Beta',
+      },
     ]);
     jest.spyOn(service, 'getHomeDashboard').mockResolvedValue(null);
 
@@ -240,11 +326,21 @@ describe('TeamsService', () => {
     } as never);
 
     expect(context.teams).toEqual([
-      { id: 'local-alfa', uuid: '00000000-0000-4000-8000-000000000001', name: 'Local Alfa' },
-      { id: 'local-beta', uuid: '00000000-0000-4000-8000-000000000002', name: 'Local Beta' },
+      {
+        id: 'local-alfa',
+        uuid: '00000000-0000-4000-8000-000000000001',
+        name: 'Local Alfa',
+      },
+      {
+        id: 'local-beta',
+        uuid: '00000000-0000-4000-8000-000000000002',
+        name: 'Local Beta',
+      },
     ]);
-    expect(context.selectedTeamId).toBe('local-alfa');
-    expect(context.selectedTeamUuid).toBe('00000000-0000-4000-8000-000000000001');
+    expect(context.selectedTeamId).toBe('local-beta');
+    expect(context.selectedTeamUuid).toBe(
+      '00000000-0000-4000-8000-000000000002',
+    );
   });
 
   it.each(['sprint-id', null])(

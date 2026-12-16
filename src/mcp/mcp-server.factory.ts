@@ -1,4 +1,9 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { LedTeam } from '../organization/interfaces/organization.interface';
 import { z } from 'zod';
 import type { InternalApi } from './internal-api';
 import { PreviewCache } from './preview-cache';
@@ -21,18 +26,43 @@ import {
   teamSchemas,
 } from './tools/team-tools';
 
+export const MCP_LEADERS_ONLY =
+  'El MCP está disponible solo para líderes (Admin, Arquitecto o Scrum Master designados)';
+
 export function createServer(
   api: InternalApi,
   me: { role: string | null; supabaseUserId: string },
   cache: PreviewCache,
+  ledTeams: readonly LedTeam[],
 ): McpServer {
-  const server = new McpServer({
-    name: 'bluecore-gestion-mcp',
-    version: '0.1.0',
-  });
   const admin = me.role === 'Admin';
-  const tools = createReadTools(api, admin);
-  const writes = createWriteTools(api, cache, me.supabaseUserId);
+  const blocked = !admin && ledTeams.length === 0;
+  const server = new McpServer(
+    {
+      name: 'bluecore-gestion-mcp',
+      version: '0.1.0',
+    },
+    blocked
+      ? {
+          capabilities: { tools: {} },
+          instructions: MCP_LEADERS_ONLY,
+        }
+      : undefined,
+  );
+  if (blocked) {
+    server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+      tools: [],
+    }));
+    server.server.setRequestHandler(CallToolRequestSchema, () => ({
+      isError: true,
+      content: [{ type: 'text', text: MCP_LEADERS_ONLY }],
+    }));
+    return server;
+  }
+
+  const scope = admin ? null : ledTeams;
+  const tools = createReadTools(api, admin, scope);
+  const writes = createWriteTools(api, cache, me.supabaseUserId, scope);
   server.registerTool(
     'cargar_historias',
     {
@@ -49,7 +79,7 @@ export function createServer(
     },
     writes.actualizar_historia,
   );
-  if (me.role === 'Admin' || me.role === 'Arquitecto') {
+  if (admin || ledTeams.some(({ role }) => role === 'ARCHITECT')) {
     server.registerTool(
       'crear_sprint',
       {
@@ -64,7 +94,7 @@ export function createServer(
     {
       description: admin
         ? 'Lista tus equipos, su estado y los proyectos con asignación activa. Usa incluir_inactivos para agregar equipos inactivos.'
-        : 'Lista tus equipos, su estado y los proyectos con asignación activa.',
+        : 'Lista los equipos que lideras, su estado y los proyectos con asignación activa.',
       inputSchema: admin ? { incluir_inactivos: z.boolean().optional() } : {},
     },
     tools.listar_equipos,

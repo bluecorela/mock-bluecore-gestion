@@ -1,6 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { CreatePerformanceEvaluationDto } from './dto/performance-evaluation.dto';
-import { SupabaseDataService } from '../supabase/supabase-data.service';
+import {
+  OPEN_PERFORMANCE_CYCLE_STATUSES,
+  pendingPerformanceMembers,
+  SupabaseDataService,
+} from '../supabase/supabase-data.service';
 
 export interface PerformanceEnablement {
   id: string;
@@ -311,7 +315,7 @@ export class PerformanceService {
     const [team, members, config, activeEnablement, history] =
       await Promise.all([
         this.supabaseDataService.getTeam(teamId),
-        this.supabaseDataService.getEmployeeByTeam(teamId),
+        this.supabaseDataService.getEvaluationMembers(teamId),
         this.getConfig(),
         this.getActiveEnablement(teamId),
         this.getHistory(teamId),
@@ -322,17 +326,52 @@ export class PerformanceService {
   }
 
   async getAdminOverview() {
-    const [teams, enablements] = await Promise.all([
+    const [teams, cycles] = await Promise.all([
       this.supabaseDataService.getTeams(false, true),
-      this.getEnablements(),
+      this.supabaseDataService.getPerformanceEnablements(undefined, true),
     ]);
+    const activeByTeam = new Map<string, PerformanceEnablement>();
+    const enablements = cycles.map(({ cycleStatus, ...enablement }) => {
+      if (
+        cycleStatus &&
+        OPEN_PERFORMANCE_CYCLE_STATUSES.includes(cycleStatus) &&
+        !activeByTeam.has(enablement.teamId)
+      ) {
+        activeByTeam.set(enablement.teamId, enablement);
+      }
+      return enablement;
+    });
 
     const teamSummaries = await Promise.all(
       teams.map(async (team) => {
-        const [members, evaluations] = await Promise.all([
-          this.supabaseDataService.getEmployeeByTeam(team.id),
-          this.getHistory(team.id),
+        const active = activeByTeam.get(team.id);
+        const [members, history] = await Promise.all([
+          this.supabaseDataService.getEvaluationMembers(team.id),
+          this.supabaseDataService.getPerformanceHistory(team.id, !!active),
         ]);
+        const evaluableMembers = members.filter((member) => member.evaluable);
+        if (active) {
+          const cycleEvaluations = history.filter(
+            (evaluation) => evaluation.cycleId === active.id,
+          );
+          const pending = pendingPerformanceMembers(
+            evaluableMembers,
+            cycleEvaluations.map((evaluation) => evaluation.employeeId),
+          ).length;
+          active.evaluatedCount = cycleEvaluations.length;
+          active.totalExpected = active.evaluatedCount + pending;
+          for (const evaluation of history) delete evaluation.cycleId;
+          return {
+            team,
+            enablement: active,
+            members,
+            evaluations: history,
+            totalMembers: evaluableMembers.length,
+            totalEvaluations: active.evaluatedCount,
+            pendingEvaluations: pending,
+          };
+        }
+        const evaluations = history;
         const enablement =
           enablements.find(
             (item) =>
@@ -341,11 +380,6 @@ export class PerformanceService {
                 item.status,
               ),
           ) ?? null;
-        const evaluableMembers = members.filter(
-          (member) =>
-            Boolean(member.role) &&
-            !['Arquitecto', 'Admin'].includes(member.role!),
-        );
         const periodEvaluations = enablement
           ? evaluations.filter(
               (evaluation) =>

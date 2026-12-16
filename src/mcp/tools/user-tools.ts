@@ -10,6 +10,7 @@ import type {
   PreviewResponse,
   RowResult,
   UserAdminOperation,
+  UserResult,
 } from '../../user-admin/user-admin.types';
 
 const rol = z.enum([
@@ -98,7 +99,7 @@ export const userDescriptions = {
     replacement +
     ' Designa al líder. Si debe moverlo y es SM del origen, cierra primero ese cargo.',
   listar_usuarios:
-    'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos y los equipos que lidera (campo lidera).',
+    'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos con cargo y los equipos que lidera (campo lidera).',
 };
 
 type Input = CreateRow | RoleRow | MoveRow | DesignateRow;
@@ -259,8 +260,28 @@ export function createUserTools(
         if (query.equipo_id !== undefined)
           params.set('equipo_id', query.equipo_id);
         const suffix = params.size ? '?' + params.toString() : '';
+        const users = await api.get<UserResult[]>('/v2/admin/users' + suffix);
         return textResult(
-          JSON.stringify(await api.get('/v2/admin/users' + suffix), null, 2),
+          JSON.stringify(
+            users.map((user) => {
+              const memberCargo =
+                user.rol === 'Arquitecto' || user.rol === 'Scrum Master'
+                  ? `${user.rol} (integrante)`
+                  : user.rol;
+              const teams = new Map(
+                user.equipos.map((team) => [
+                  team.id,
+                  { ...team, cargo: memberCargo },
+                ]),
+              );
+              for (const { id, nombre, cargo } of user.lidera) {
+                teams.set(id, { id, nombre, cargo: `${cargo} líder` });
+              }
+              return { ...user, equipos: [...teams.values()] };
+            }),
+            null,
+            2,
+          ),
         );
       } catch (error) {
         if (!(error instanceof Error)) throw error;

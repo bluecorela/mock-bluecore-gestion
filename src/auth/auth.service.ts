@@ -165,15 +165,17 @@ export class AuthService {
   }
 
   async getBootstrap(user: AuthenticatedUser) {
-    const [sidebarModules, maintenance] = await Promise.all([
+    const [sidebarModules, maintenance, ledTeams] = await Promise.all([
       user.role
         ? this.supabaseDataService.getModulesByRole(user.role)
         : Promise.resolve([]),
       this.supabaseDataService.getMaintenanceStatus(),
+      this.supabaseDataService.findLedTeams(user.employeeId),
     ]);
     return {
       user,
       sidebarModules,
+      ledTeams,
       maintenance: { active: maintenance?.active ?? false },
     };
   }

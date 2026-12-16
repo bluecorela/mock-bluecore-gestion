@@ -89,6 +89,7 @@ describe('TeamsController', () => {
     expect(teamsService.assertTeamAccess).toHaveBeenCalledWith(
       body.teamId,
       user,
+      { leader: ['ARCHITECT'], requireActive: true },
     );
   });
 });

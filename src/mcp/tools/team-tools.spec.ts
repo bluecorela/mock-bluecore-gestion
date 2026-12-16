@@ -129,6 +129,7 @@ describe('Herramientas de equipos', () => {
       api,
       { role: 'Admin', supabaseUserId: 'admin' },
       new PreviewCache(),
+      [],
     );
     const client = new Client({ name: 'prueba', version: '1' });
     const [clientTransport, serverTransport] =

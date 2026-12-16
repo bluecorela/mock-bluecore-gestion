@@ -36,7 +36,7 @@ describe('StoryUpdateService', () => {
   const repo = { findOpenStoriesByCode: jest.fn(), updateStoryById: jest.fn() };
   const org = {
     assertTeamLeader: jest.fn(),
-    findTeamsForUser: jest.fn(),
+    findLedTeams: jest.fn(),
     findEmployees: jest.fn(),
     findTeamLeaders: jest.fn(),
   };
@@ -44,7 +44,7 @@ describe('StoryUpdateService', () => {
     jest.resetAllMocks();
     repo.findOpenStoriesByCode.mockResolvedValue([story()]);
     repo.updateStoryById.mockResolvedValue({ id: 'hu', story_points: 5 });
-    org.findTeamsForUser.mockResolvedValue([{ id: 't' }]);
+    org.findLedTeams.mockResolvedValue([{ id: 't' }]);
     org.findEmployees.mockResolvedValue([
       { id: 'p', email: 'person@example.com' },
     ]);
@@ -90,7 +90,7 @@ describe('StoryUpdateService', () => {
   it.each([[[]], [[{ id: 't' }]]])(
     'returns 404 for absent or inaccessible story',
     async (teams) => {
-      org.findTeamsForUser.mockResolvedValue(teams);
+      org.findLedTeams.mockResolvedValue(teams);
       repo.findOpenStoriesByCode.mockResolvedValue([]);
       await expect(
         service.previewByCode('hu-7', user, { name: 'Nueva' }),
@@ -101,6 +101,23 @@ describe('StoryUpdateService', () => {
       });
     },
   );
+  it('rechaza la confirmación si ya no lidera el equipo de la HU', async () => {
+    const dto = { storyPoints: 5 };
+    const preview = await service.previewByCode('HU-7', user, dto);
+    org.findLedTeams.mockResolvedValue([{ id: 'otro-equipo' }]);
+    repo.findOpenStoriesByCode.mockResolvedValue([]);
+    await expect(
+      service.applyByCode('HU-7', user, {
+        ...dto,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(repo.findOpenStoriesByCode).toHaveBeenLastCalledWith('HU-7', [
+      'otro-equipo',
+    ]);
+    expect(repo.updateStoryById).not.toHaveBeenCalled();
+  });
+
   it('rejects duplicates with sorted names', async () => {
     const other = story();
     other.sprints.name = 'Sprint-10';

@@ -193,7 +193,7 @@ export class OtoService {
   async getContext(teamId: string) {
     const [team, members, sprints, config, history] = await Promise.all([
       this.supabaseDataService.getTeam(teamId),
-      this.supabaseDataService.getEmployeeByTeam(teamId),
+      this.supabaseDataService.getEvaluationMembers(teamId),
       this.supabaseDataService.getSprintsByTeam(teamId),
       this.getConfig(),
       this.getHistory(teamId),

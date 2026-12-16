@@ -23,8 +23,6 @@ import {
 import { CreateTeamDto, TeamSummaryDto } from './dto/create-team.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
-import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { SaveSprintEvaluationDto } from './dto/save-sprint-evaluation.dto';
@@ -111,7 +109,7 @@ export class TeamsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     await this.teamsService.assertTeamAccess(teamId, user);
-    const data = await this.teamsService.getHomeDashboard(teamId);
+    const data = await this.teamsService.getHomeDashboard(teamId, user);
     if (!data) throw new NotFoundException('Equipo no encontrado');
     return data;
   }
@@ -170,7 +168,9 @@ export class TeamsController {
     @Param('sprintId') sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(teamId, user);
+    await this.teamsService.assertTeamAccess(teamId, user, {
+      leader: ['ARCHITECT', 'SCRUM_MASTER'],
+    });
     return this.teamsService.getMembersBySprint(teamId, sprintId);
   }
 
@@ -184,7 +184,9 @@ export class TeamsController {
     @Param('sprintId') sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(teamId, user);
+    await this.teamsService.assertTeamAccess(teamId, user, {
+      leader: ['ARCHITECT', 'SCRUM_MASTER'],
+    });
     if (!teamId || !sprintId) {
       throw new BadRequestException('equipoId y sprintId son obligatorios');
     }
@@ -212,8 +214,6 @@ export class TeamsController {
   }
 
   @Post('sprint-evaluation')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Guardar evaluación de sprint para un integrante' })
   @ApiResponse({
     status: 201,
@@ -223,7 +223,10 @@ export class TeamsController {
     @Body() body: SaveSprintEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(body.teamId, user);
+    await this.teamsService.assertTeamAccess(body.teamId, user, {
+      leader: ['ARCHITECT'],
+      requireActive: true,
+    });
     return this.teamsService.saveEvaluation({
       ...body,
       evaluatorEmail: user.email,

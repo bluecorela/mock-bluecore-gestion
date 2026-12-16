@@ -22,12 +22,44 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
     [null, 'cancelled', false, null, true, null, 'active'],
     [null, 'active', true, '2099-01-01', true, 'ARCHITECT', 'active'],
     [null, 'active', true, '2026-11-13', true, 'SCRUM_MASTER', 'active'],
-    [null, 'active', false, '2026-11-13', false, 'ARCHITECT', 'active'],
-    [null, 'active', false, '2026-11-13', false, 'SCRUM_MASTER', 'active'],
+    [null, 'active', true, '2026-11-13', false, 'ARCHITECT', 'active'],
+    [null, 'active', true, '2026-11-13', false, 'SCRUM_MASTER', 'active'],
+    [
+      null,
+      'active',
+      false,
+      null,
+      false,
+      'ARCHITECT',
+      'active',
+      'team-code',
+      '2026-11-14',
+    ],
+    [
+      null,
+      'active',
+      false,
+      null,
+      false,
+      'SCRUM_MASTER',
+      'active',
+      'team-code',
+      '2026-11-14',
+    ],
     [null, 'active', true, null, false, 'ENGINEER', 'active'],
     [null, 'active', false, null, true, 'ARCHITECT', 'inactive'],
+    [
+      null,
+      'active',
+      false,
+      null,
+      true,
+      'ARCHITECT',
+      'active',
+      'pool-de-vacaciones',
+    ],
   ])(
-    'asignación ended_at=%s, proyecto=%s',
+    'asignación %s, proyecto %s, acceso %s, fin %s, activa %s, rol %s, empleado %s, equipo %s, inicio directo %s',
     async (
       endedAt,
       status,
@@ -36,6 +68,8 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
       memberActive,
       directRole,
       employeeStatus,
+      code = 'team-code',
+      directStart = '2026-11-13',
     ) => {
       jest.useFakeTimers().setSystemTime(new Date('2026-11-13T12:00:00Z'));
       const employeeId = '11111111-1111-4111-8111-111111111111';
@@ -48,7 +82,9 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
               {
                 employee_id: employeeId,
                 team_id: 'team',
+                teams: { code },
                 is_active: true,
+                started_at: directStart,
                 ended_at: null,
                 roles: { code: directRole },
               },
@@ -71,6 +107,13 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
               team_id: 'team',
               ended_at: endedAt,
               projects: { status, deleted_at: null },
+              teams: {
+                id: 'team',
+                code,
+                name: 'Team',
+                status: 'active',
+                deleted_at: null,
+              },
             },
           },
         ],
@@ -78,6 +121,7 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
           {
             id: 'assignment',
             team_id: 'team',
+            teams: { code },
             ended_at: endedAt,
             projects: { status, deleted_at: null },
           },
@@ -85,7 +129,7 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
         teams: [
           {
             id: 'team',
-            code: 'team-code',
+            code,
             name: 'Team',
             deleted_at: null,
             status: 'active',
@@ -119,6 +163,10 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
             limit: () => query,
             eq: (key: string, value: unknown) => {
               rows = rows.filter((row) => at(row, key) === value);
+              return query;
+            },
+            neq: (key: string, value: unknown) => {
+              rows = rows.filter((row) => at(row, key) !== value);
               return query;
             },
             is: (key: string, value: unknown) => query.eq(key, value),
@@ -168,8 +216,26 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
         'ARCHITECT',
         'SCRUM_MASTER',
       ]);
-      if (allowed && directRole !== 'ENGINEER')
-        await expect(write).resolves.toBeUndefined();
+      const leader =
+        employeeStatus === 'active' &&
+        memberActive &&
+        !endedAt &&
+        status === 'active' &&
+        directRole !== 'ENGINEER';
+      const architect = leader && directRole !== 'SCRUM_MASTER';
+      await expect(repository.findLedTeams(employeeId)).resolves.toEqual(
+        leader && code !== 'pool-de-vacaciones'
+          ? [
+              {
+                id: 'team',
+                code,
+                name: 'Team',
+                role: architect ? 'ARCHITECT' : 'SCRUM_MASTER',
+              },
+            ]
+          : [],
+      );
+      if (leader) await expect(write).resolves.toBeUndefined();
       else await expect(write).rejects.toBeInstanceOf(ForbiddenException);
       const data = new SupabaseDataService(
         { getV2Client: () => database } as unknown as SupabaseClient,
@@ -207,11 +273,14 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
         );
         if (visible) {
           await expect(read).resolves.toBeDefined();
-          await expect(write).resolves.toMatchObject({ ok: true });
         } else {
           await expect(read).rejects.toMatchObject({ status: 403 });
-          await expect(write).rejects.toMatchObject({ status: 403 });
           expect(dashboard).not.toHaveBeenCalled();
+        }
+        if (admin || (architect && code === 'team-code')) {
+          await expect(write).resolves.toMatchObject({ ok: true });
+        } else {
+          await expect(write).rejects.toMatchObject({ status: 403 });
           expect(save).not.toHaveBeenCalled();
         }
       }

@@ -107,7 +107,9 @@ export class StoryUpdateService {
     const teamIds =
       user.role === 'Admin'
         ? null
-        : (await this.organization.findTeamsForUser(user)).map(({ id }) => id);
+        : (await this.organization.findLedTeams(user.employeeId)).map(
+            ({ id }) => id,
+          );
     const matches =
       teamIds?.length === 0
         ? []

@@ -19,8 +19,6 @@ import {
 import { PerformanceConfigDto } from './dto/performance-config.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
-import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
@@ -59,8 +57,6 @@ export class PerformanceController {
   }
 
   @Get('context/:teamId')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({
     summary: 'Obtener contexto consolidado para evaluación de desempeño',
   })
@@ -69,7 +65,9 @@ export class PerformanceController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     if (!teamId) throw new BadRequestException('El equipoId es obligatorio');
-    await this.dataService.assertLegacyTeamAccess(teamId, user);
+    await this.dataService.assertLegacyTeamAccess(teamId, user, {
+      leader: ['ARCHITECT'],
+    });
     return this.performanceService.getContext(teamId);
   }
 
@@ -84,8 +82,6 @@ export class PerformanceController {
   }
 
   @Post()
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Guardar una evaluación de desempeño' })
   @ApiResponse({ status: 201, description: 'Evaluación guardada' })
   async save(
@@ -93,14 +89,13 @@ export class PerformanceController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     await this.dataService.assertLegacyTeamAccess(data.teamId, user, {
-      write: true,
+      leader: ['ARCHITECT'],
+      requireActive: true,
     });
     return this.performanceService.save({ ...data, evaluatorName: user.name! });
   }
 
   @Get('history/:teamId')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({
     summary: 'Obtener historial de evaluaciones de desempeño por equipo',
   })
@@ -109,7 +104,9 @@ export class PerformanceController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     if (!teamId) throw new BadRequestException('El equipoId es obligatorio');
-    await this.dataService.assertLegacyTeamAccess(teamId, user);
+    await this.dataService.assertLegacyTeamAccess(teamId, user, {
+      leader: ['ARCHITECT'],
+    });
     return this.performanceService.getHistory(teamId);
   }
 
@@ -129,8 +126,6 @@ export class PerformanceController {
   }
 
   @Get('enablements')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({
     summary: 'Listar historial de habilitaciones de evaluaciones',
   })
@@ -140,20 +135,22 @@ export class PerformanceController {
   ) {
     if (user.role !== 'Admin') {
       if (!teamId) throw new BadRequestException('teamId es obligatorio');
-      await this.dataService.assertLegacyTeamAccess(teamId, user);
+      await this.dataService.assertLegacyTeamAccess(teamId, user, {
+        leader: ['ARCHITECT'],
+      });
     }
     return this.performanceService.getEnablements(teamId);
   }
 
   @Get('active-enablement/:teamId')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Obtener la habilitación activa para un equipo' })
   async getActiveEnablement(
     @Param('teamId') teamId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.dataService.assertLegacyTeamAccess(teamId, user);
+    await this.dataService.assertLegacyTeamAccess(teamId, user, {
+      leader: ['ARCHITECT'],
+    });
     return this.performanceService.getActiveEnablement(teamId);
   }
 }

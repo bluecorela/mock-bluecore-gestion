@@ -479,3 +479,27 @@ it('muestra la pregunta de reemplazo y no aplica sin una nueva vista previa', as
   );
   expect(post).toHaveBeenCalledTimes(1);
 });
+
+it('listar_usuarios indica el cargo en cada equipo y conserva el campo lidera', async () => {
+  const { get, tools } = setup();
+  const lidera = [{ id, nombre: 'Beta', cargo: 'Arquitecto' }];
+  get.mockResolvedValue([
+    {
+      nombre: 'Ana',
+      correo: 'ana@x.com',
+      rol: 'Arquitecto',
+      lidera,
+      equipos: [{ id: 'alfa', nombre: 'Alfa' }],
+    },
+  ]);
+  const result = await tools.listar_usuarios({});
+  expect(JSON.parse(result.content[0].text)).toMatchObject([
+    {
+      lidera,
+      equipos: [
+        { id: 'alfa', nombre: 'Alfa', cargo: 'Arquitecto (integrante)' },
+        { id, nombre: 'Beta', cargo: 'Arquitecto líder' },
+      ],
+    },
+  ]);
+});

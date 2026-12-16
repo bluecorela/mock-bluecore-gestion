@@ -124,3 +124,27 @@ export interface SaveTeamProjectMembershipData {
   startedAt: string;
   createdBy: string;
 }
+
+export type TeamLeaderRole = 'ARCHITECT' | 'SCRUM_MASTER';
+
+export interface LedTeam {
+  id: string;
+  code: string;
+  name: string;
+  role: TeamLeaderRole;
+}
+
+export function hasTeamLeaderRole(
+  leaders: TeamLeaders,
+  employeeId: string | null,
+  roles: readonly TeamLeaderRole[],
+): boolean {
+  return (
+    Boolean(employeeId) &&
+    roles.some(
+      (role) =>
+        (role === 'ARCHITECT' ? leaders.architect : leaders.scrumMaster)?.id ===
+        employeeId,
+    )
+  );
+}

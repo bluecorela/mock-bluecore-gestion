@@ -27,8 +27,16 @@ export class TeamsService {
     private readonly sprintsService: SprintsService,
   ) {}
 
-  assertTeamAccess(teamId: string, user: AuthenticatedUser) {
-    return this.supabaseDataService.assertLegacyTeamAccess(teamId, user);
+  assertTeamAccess(
+    teamId: string,
+    user: AuthenticatedUser,
+    options?: Parameters<SupabaseDataService['assertLegacyTeamAccess']>[2],
+  ) {
+    return this.supabaseDataService.assertLegacyTeamAccess(
+      teamId,
+      user,
+      options,
+    );
   }
 
   async getOverview(user: AuthenticatedUser) {
@@ -52,10 +60,17 @@ export class TeamsService {
 
   async getHomeContext(user: AuthenticatedUser) {
     const teams = await this.findAllForUser(user);
-    const selectedTeamId = teams[0]?.id ?? null;
-    const selectedTeamUuid = teams[0]?.uuid ?? null;
+    const ledTeams =
+      user.role === 'Admin'
+        ? []
+        : await this.supabaseDataService.findLedTeams(user.employeeId);
+    const selected =
+      teams.find((team) => ledTeams.some(({ code }) => code === team.id)) ??
+      teams[0];
+    const selectedTeamId = selected?.id ?? null;
+    const selectedTeamUuid = selected?.uuid ?? null;
     const dashboard = selectedTeamId
-      ? await this.getHomeDashboard(selectedTeamId)
+      ? await this.getHomeDashboard(selectedTeamId, user)
       : null;
 
     return {
@@ -65,7 +80,11 @@ export class TeamsService {
         role: user.role,
         teamId: user.teamId,
       },
-      teams: teams.map((team) => ({ id: team.id, uuid: team.uuid ?? null, name: team.name })),
+      teams: teams.map((team) => ({
+        id: team.id,
+        uuid: team.uuid ?? null,
+        name: team.name,
+      })),
       selectedTeamId,
       selectedTeamUuid,
       dashboard,
@@ -190,7 +209,7 @@ export class TeamsService {
       },
     };
   }
-  async getHomeDashboard(teamId: string) {
+  async getHomeDashboard(teamId: string, user: AuthenticatedUser) {
     const team = await this.getTeam(teamId);
     if (!team) return null;
     const legacyDashboard = await this.getDashboardData(teamId);
@@ -239,17 +258,44 @@ export class TeamsService {
       console.warn('Team initiatives unavailable for Home:', error);
     }
 
+    const showIndividualResults =
+      user.role === 'Admin' ||
+      (await this.supabaseDataService.findLedTeams(user.employeeId)).some(
+        ({ code }) => code === team.id,
+      );
+    const charts = legacyDashboard?.charts ?? null;
+    const visibleCharts =
+      charts &&
+      (showIndividualResults
+        ? charts
+        : {
+            lineChart: charts.lineChart,
+            chartSprintId: charts.chartSprintId,
+          });
+    const sprintsWithPerformance = legacyDashboard?.sprints ?? [];
+    const visibleSprints = showIndividualResults
+      ? sprintsWithPerformance
+      : sprintsWithPerformance.map(
+          ({ id, status, startDate, endDate, sprintClosed }) => ({
+            id,
+            status,
+            startDate,
+            endDate,
+            sprintClosed,
+          }),
+        );
+
     return {
       team: { id: team.id, name: team.name },
       stats: legacyDashboard?.stats ?? null,
-      sprints: legacyDashboard?.sprints ?? [],
-      charts: legacyDashboard?.charts ?? null,
+      sprints: visibleSprints,
+      charts: visibleCharts,
       currentSprint,
       sprintDashboard,
       initiatives,
       recentSprints: sprints.slice(0, 5),
       performance: legacyDashboard?.stats ?? null,
-      performanceCharts: legacyDashboard?.charts ?? null,
+      performanceCharts: visibleCharts,
     };
   }
 

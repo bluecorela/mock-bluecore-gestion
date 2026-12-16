@@ -17,6 +17,7 @@ describe('WeeklyDashboardController authorization', () => {
   } as unknown as WeeklyDashboardService;
   const organization = {
     assertTeamAccess: jest.fn(),
+    assertTeamLeader: jest.fn(),
   } as unknown as OrganizationService;
   const controller = new WeeklyDashboardController(service, organization);
 
@@ -34,7 +35,7 @@ describe('WeeklyDashboardController authorization', () => {
 
   it('denies report writes for another team before saving data', async () => {
     jest
-      .spyOn(organization, 'assertTeamAccess')
+      .spyOn(organization, 'assertTeamLeader')
       .mockRejectedValue(new ForbiddenException());
     await expect(
       controller.saveReport(teamId, {} as never, user),

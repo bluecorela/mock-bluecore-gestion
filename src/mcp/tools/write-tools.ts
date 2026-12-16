@@ -1,3 +1,5 @@
+import type { LedTeam } from '../../organization/interfaces/organization.interface';
+import { assertMcpTeamAccess } from '../team-access';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { MAX_SPRINT_DISPLAY_NUMBER } from '../../sprints/sprint-number';
@@ -204,6 +206,7 @@ export function createWriteTools(
   api: InternalApi,
   cache: PreviewCache,
   userId: string,
+  ledTeams: readonly LedTeam[] | null = null,
 ) {
   async function execute({
     operation,
@@ -305,6 +308,7 @@ export function createWriteTools(
       confirmar = false,
     }: z.input<typeof writeSchemas.cargar_historias>) => {
       try {
+        assertMcpTeamAccess(ledTeams, equipo_id);
         const sprintId = await resolveSprintId(api, equipo_id, sprint_id);
         return execute({
           operation: 'cargar_historias',
@@ -327,6 +331,11 @@ export function createWriteTools(
       confirmar = false,
       ...data
     }: z.input<typeof writeSchemas.crear_sprint>) => {
+      try {
+        assertMcpTeamAccess(ledTeams, equipo_id, 'ARCHITECT');
+      } catch (error) {
+        return Promise.resolve(writeError(error));
+      }
       const displayNumber = numero === undefined ? undefined : Number(numero);
       return execute({
         operation: 'crear_sprint',

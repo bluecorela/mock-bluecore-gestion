@@ -46,10 +46,12 @@ describe('OtoService configuration', () => {
   it('returns the complete One to One team context', async () => {
     const dataService = {
       getTeam: jest.fn().mockResolvedValue({ id: 'gb-web', name: 'GB Web' }),
-      getEmployeeByTeam: jest.fn().mockResolvedValue([{ id: 'employee-1' }]),
-      getSprintsByTeam: jest.fn().mockResolvedValue([
-        { code: 'sprint-1', sprint_number: 7 },
-      ]),
+      getEvaluationMembers: jest
+        .fn()
+        .mockResolvedValue([{ id: 'employee-1', evaluable: true }]),
+      getSprintsByTeam: jest
+        .fn()
+        .mockResolvedValue([{ code: 'sprint-1', sprint_number: 7 }]),
       getOtoConfig: jest.fn().mockResolvedValue({ sections: [] }),
       getOtoHistory: jest.fn().mockResolvedValue([{ id: 'session-1' }]),
     };
@@ -59,7 +61,7 @@ describe('OtoService configuration', () => {
 
     await expect(service.getContext('gb-web')).resolves.toMatchObject({
       team: { id: 'gb-web' },
-      members: [{ id: 'employee-1' }],
+      members: [{ id: 'employee-1', evaluable: true }],
       sprints: [
         {
           id: 'sprint-1',

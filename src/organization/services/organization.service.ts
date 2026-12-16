@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { HISTORICAL_ROLE_CODES } from '../../auth/auth.constants';
+import { hasTeamLeaderRole } from '../interfaces/organization.interface';
 import { ReplaceTeamLeaderDto } from '../dto/team-leader.dto';
 import type {
   TeamLeaders,
@@ -109,6 +110,10 @@ export class OrganizationService {
     );
   }
 
+  findLedTeams(employeeId: string) {
+    return this.repository.findLedTeams(employeeId);
+  }
+
   findTeamLeaders(teamId: string): Promise<TeamLeaders> {
     return this.repository.findTeamLeaders(teamId);
   }
@@ -159,15 +164,7 @@ export class OrganizationService {
   ): Promise<void> {
     if (user.role === 'Admin') return;
     const leaders = await this.findTeamLeaders(teamId);
-    if (
-      user.employeeId &&
-      roles.some(
-        (role) =>
-          (role === 'ARCHITECT' ? leaders.architect : leaders.scrumMaster)
-            ?.id === user.employeeId,
-      )
-    )
-      return;
+    if (hasTeamLeaderRole(leaders, user.employeeId, roles)) return;
     throw new ForbiddenException(
       roles.length === 1
         ? 'Solo el Arquitecto del equipo puede realizar esta acción'

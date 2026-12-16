@@ -246,6 +246,16 @@ describe('AuthService', () => {
       .spyOn(dataService, 'getMaintenanceStatus')
       .mockResolvedValue({ active: false });
 
+    const ledTeams = [
+      {
+        id: 'beta',
+        code: 'local-beta',
+        name: 'Beta',
+        role: 'ARCHITECT' as const,
+      },
+    ];
+    dataService.findLedTeams = jest.fn().mockResolvedValue(ledTeams);
+
     await expect(
       service.getBootstrap({
         supabaseUserId: authUser.id,
@@ -261,6 +271,7 @@ describe('AuthService', () => {
       }),
     ).resolves.toMatchObject({
       sidebarModules: [{ id: 'home' }],
+      ledTeams,
       maintenance: { active: false },
       user: { personnelId: personnel.id },
     });

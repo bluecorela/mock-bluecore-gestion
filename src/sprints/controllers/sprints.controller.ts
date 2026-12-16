@@ -81,7 +81,6 @@ export class SprintsController {
   @Post('preview')
   @HttpCode(200)
   @UseGuards(RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Vista previa de un sprint con historias' })
   async preview(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
@@ -122,7 +121,6 @@ export class SprintsController {
 
   @Post()
   @UseGuards(RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Configure a planned sprint' })
   async create(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,

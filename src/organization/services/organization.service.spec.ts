@@ -1033,6 +1033,10 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       `ended_at.is.null,ended_at.gte.${today}`,
     );
     expect(query.eq).toHaveBeenCalledWith('team_projects.team_id', 'team-id');
+    expect(query.order.mock.calls).toEqual([
+      ['started_at', { ascending: false }],
+      ['id'],
+    ]);
     expect(query.is).toHaveBeenCalledWith('team_projects.ended_at', null);
     expect(query.eq).toHaveBeenCalledWith('employees.status', 'active');
     expect(query.is).toHaveBeenCalledWith('employees.deleted_at', null);
@@ -1041,10 +1045,14 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       'SCRUM_MASTER',
     ]);
     expect(query.select).toHaveBeenCalledWith(
-      expect.stringContaining('team_projects!inner'),
+      expect.stringContaining(
+        'team_projects!team_project_memberships_team_project_id_fkey!inner',
+      ),
     );
     expect(query.select).toHaveBeenCalledWith(
-      expect.stringContaining('employees!inner'),
+      expect.stringContaining(
+        'employees!team_project_memberships_employee_id_fkey!inner',
+      ),
     );
   });
 

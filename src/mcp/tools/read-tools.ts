@@ -1,3 +1,5 @@
+import type { LedTeam } from '../../organization/interfaces/organization.interface';
+import { assertMcpTeamAccess } from '../team-access';
 import { resolveSprintId, type SprintReference } from './sprint-reference';
 import { ApiError, type InternalApi } from '../internal-api';
 import { deHistoriaApi, ESTADOS_INVERSOS, type HistoriaApi } from '../labels';
@@ -43,19 +45,27 @@ async function result(action: () => Promise<unknown>) {
   }
 }
 
-export function createReadTools(api: InternalApi, admin = false) {
+export function createReadTools(
+  api: InternalApi,
+  admin = false,
+  ledTeams: readonly LedTeam[] | null = null,
+) {
   return {
     listar_equipos: ({
       incluir_inactivos,
     }: { incluir_inactivos?: boolean } = {}) =>
       result(async () => {
         const [active, inactive] = await Promise.all([
-          api.get<ListedTeam[]>('/v2/teams'),
+          ledTeams ?? api.get<ListedTeam[]>('/v2/teams'),
           admin && incluir_inactivos
             ? api.get<ListedTeam[]>('/v2/admin/teams?status=inactive')
             : [],
         ]);
-        const teams = [...active, ...inactive];
+        const teams: ListedTeam[] = [
+          ...new Map(
+            [...active, ...inactive].map((team) => [team.id, team]),
+          ).values(),
+        ];
         return Promise.all(
           teams.map(async (team) => {
             const summary = {
@@ -82,8 +92,9 @@ export function createReadTools(api: InternalApi, admin = false) {
         );
       }),
     listar_sprints: ({ equipo_id }: { equipo_id: string }) =>
-      result(async () =>
-        (
+      result(async () => {
+        assertMcpTeamAccess(ledTeams, equipo_id);
+        return (
           await api.get<Sprint[]>(
             `/v2/teams/${encodeURIComponent(equipo_id)}/sprints`,
           )
@@ -94,8 +105,8 @@ export function createReadTools(api: InternalApi, admin = false) {
           estado: ESTADOS_INVERSOS[s.status] ?? s.status,
           fecha_inicio: s.startDate,
           fecha_fin: s.endDate,
-        })),
-      ),
+        }));
+      }),
     listar_historias: ({
       equipo_id,
       sprint_id,
@@ -104,6 +115,7 @@ export function createReadTools(api: InternalApi, admin = false) {
       sprint_id: SprintReference;
     }) =>
       result(async () => {
+        assertMcpTeamAccess(ledTeams, equipo_id);
         const sprintId = await resolveSprintId(api, equipo_id, sprint_id);
         const [stories, employees, organization] = await Promise.all([
           api.get<HistoriaApi[]>(
