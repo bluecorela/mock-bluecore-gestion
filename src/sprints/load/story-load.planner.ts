@@ -1,3 +1,4 @@
+import { partialVacationMessage } from '../../coverages/coverage-reads';
 import {
   needsAssigneeDirectory,
   resolveStoryAssignee,
@@ -321,6 +322,29 @@ export function planStoryLoad(
       });
       return;
     }
+    const person = assignee.assigned;
+    if (
+      person?.onVacation?.kind === 'completo' &&
+      person.id !== before?.assignee?.id
+    ) {
+      plan.blocked.push({
+        ...details,
+        reason: 'assignee',
+        message: `${person.name ?? 'La persona'} está de vacaciones durante todo el sprint. Elige otro responsable.`,
+        candidates: [{ ...person, teams: [] }],
+      });
+      return;
+    }
+    if (person?.onVacation?.kind === 'completo')
+      plan.warnings.push({
+        row: number,
+        message: `${person.name ?? 'La persona'} está de vacaciones durante todo el sprint. Se conservará como responsable de la HU.`,
+      });
+    if (person?.onVacation?.kind === 'parcial')
+      plan.warnings.push({
+        row: number,
+        message: partialVacationMessage(person.name),
+      });
     if (assignee.warning)
       plan.warnings.push({ row: number, message: assignee.warning });
     if (assignee.confirmation)
@@ -411,11 +435,19 @@ export function canConfirmStoryLoad(plan: StoryLoadPlan): boolean {
   );
 }
 
+function publicStory<T extends { dbRow?: unknown }>(
+  story: T,
+): Omit<T, 'dbRow'> {
+  const row = { ...story };
+  delete row.dbRow;
+  return row;
+}
+
 export function publicStoryLoadPlan(plan: StoryLoadPlan) {
   const { errors, blocked, skipped, assigneeConfirmations, warnings } = plan;
   return {
-    creates: plan.creates.map(({ dbRow, ...row }) => row),
-    updates: plan.updates.map(({ dbRow, ...row }) => row),
+    creates: plan.creates.map(publicStory),
+    updates: plan.updates.map(publicStory),
     errors,
     blocked,
     skipped,

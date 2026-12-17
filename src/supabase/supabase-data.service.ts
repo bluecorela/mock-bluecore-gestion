@@ -1,4 +1,11 @@
 import {
+  readDashboardCoveragePeriods,
+  readDashboardVacations,
+  readSprintPeople,
+  vacationContainsPeriod,
+} from '../coverages/coverage-reads';
+import { panamaDate } from '../coverages/panama-date';
+import {
   hasTeamLeaderRole,
   type TeamLeaderRole,
 } from '../organization/interfaces/organization.interface';
@@ -12,6 +19,7 @@ import {
 import { SupabaseClient } from './supabase.client';
 import {
   CreatePersonnelData,
+  DashboardMember,
   Team,
   SaveEvaluationRequest,
   MaintenanceStatus,
@@ -329,18 +337,22 @@ export class SupabaseDataService {
   }
 
   async getEmployeeByTeam(teamId: string): Promise<Personnel[]> {
-    const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(teamId);
+    return this.getV2Personnel(await this.getTeamPersonnelIds(team.id));
+  }
+
+  private async getTeamPersonnelIds(teamId: string): Promise<string[]> {
+    const database = this.supabaseClient.getV2Client();
     const { data: memberships, error } = await database
       .from('team_memberships')
       .select('employee_id')
-      .eq('team_id', team.id)
+      .eq('team_id', teamId)
       .eq('is_active', true);
     if (error) throw error;
     const { data: teamProjects, error: projectsError } = await database
       .from('team_projects')
       .select('id')
-      .eq('team_id', team.id);
+      .eq('team_id', teamId);
     if (projectsError) throw projectsError;
     const projectIds = (teamProjects ?? []).map((row) => row.id);
     const projectMembers = projectIds.length
@@ -355,7 +367,97 @@ export class SupabaseDataService {
       ...(memberships ?? []).map((row) => row.employee_id),
       ...(projectMembers.data ?? []).map((row) => row.employee_id),
     ];
-    return this.getV2Personnel([...new Set(employeeIds)]);
+    return [...new Set(employeeIds)];
+  }
+
+  async getDashboardPersonnel(
+    teamId: string,
+    sprints: { id: string; from: string | null; to: string | null }[],
+  ) {
+    const team = await this.resolveV2Team(teamId);
+    const db = this.supabaseClient.getV2Client();
+    const datedSprints = sprints.filter(({ from, to }) => from && to);
+    const from = datedSprints
+      .map((sprint) => sprint.from)
+      .sort()
+      .at(0);
+    const to = datedSprints
+      .map((sprint) => sprint.to)
+      .sort()
+      .at(-1);
+    const [teamEmployeeIds, coveragePeriods] = await Promise.all([
+      this.getTeamPersonnelIds(team.id),
+      from && to ? readDashboardCoveragePeriods(db, team.id, from, to) : [],
+    ]);
+    const employeeIds = [
+      ...new Set<string>([
+        ...teamEmployeeIds,
+        ...coveragePeriods.map((row) => row.employee_id),
+      ]),
+    ];
+    const [personnel, vacations] = await Promise.all([
+      this.getV2Personnel(teamEmployeeIds),
+      from && to
+        ? readDashboardVacations(db, employeeIds, from, to)
+        : undefined,
+    ]);
+    const engineers = personnel
+      .filter(({ role, status }) => {
+        const name = role?.toLowerCase();
+        return (
+          status === 'activo' &&
+          (name?.includes('ingeniero de software') ||
+            name?.includes('ingeniero de qa'))
+        );
+      })
+      .map(({ employeeId }) => employeeId!);
+    const metricPeople = new Map<string, Set<string>>();
+    for (const { id, from, to } of sprints) {
+      const eligible = new Set(engineers);
+      if (from && to) {
+        for (const coverage of coveragePeriods) {
+          if (coverage.start_date <= to && coverage.end_date >= from)
+            eligible.add(coverage.employee_id);
+        }
+        for (const employeeId of eligible) {
+          if (vacationContainsPeriod(vacations?.get(employeeId), from, to))
+            eligible.delete(employeeId);
+        }
+      }
+      metricPeople.set(id, eligible);
+    }
+    return { totalMembers: personnel.length, metricPeople };
+  }
+
+  async getEffectiveMembers(teamId: string, from: string, to: string) {
+    const team = await this.resolveV2Team(teamId);
+    const people = await readSprintPeople(
+      this.supabaseClient.getV2Client(),
+      team.id,
+      from,
+      to,
+      false,
+    );
+    const eligible = new Map(
+      people
+        .filter((person) => person.onVacation?.kind !== 'completo')
+        .map((person) => [person.id, person]),
+    );
+    const members = await this.getV2Personnel([...eligible.keys()]);
+    return members.flatMap((member) => {
+      const person = eligible.get(member.employeeId ?? '');
+      return person
+        ? [
+            {
+              ...member,
+              employeeId: person.id,
+              kind: person.kind,
+              evaluable: person.evaluable,
+              onVacation: person.onVacation !== null,
+            },
+          ]
+        : [];
+    });
   }
 
   async getEvaluationMembers(teamId: string) {
@@ -430,10 +532,9 @@ export class SupabaseDataService {
         .eq('is_active', true)
         .order('started_at', { ascending: false }),
       database
-        .from('employee_absences')
-        .select('employee_id,replacement_employee_id')
-        .in('employee_id', ids)
-        .eq('status', 'active'),
+        .from('current_absences')
+        .select('employee_id')
+        .in('employee_id', ids),
     ]);
     if (roleAssignments.error) throw roleAssignments.error;
     if (memberships.error) throw memberships.error;
@@ -528,10 +629,9 @@ export class SupabaseDataService {
   async getVacationingPersonnel(): Promise<Personnel[]> {
     const database = this.supabaseClient.getV2Client();
     const { data: absences, error } = await database
-      .from('employee_absences')
-      .select('employee_id,team_id,replacement_employee_id,start_date,end_date')
-      .eq('absence_type', 'vacation')
-      .eq('status', 'active');
+      .from('current_absences')
+      .select('employee_id,team_id')
+      .eq('absence_type', 'vacation');
     if (error) throw error;
     if (!absences?.length) return [];
     const employeeIds = [
@@ -867,6 +967,7 @@ export class SupabaseDataService {
       const evaluator = employeesById.get(metric.evaluated_by);
       return {
         id: metric.id,
+        employeeId: metric.employee_id,
         employeeCode:
           employee?.employee_code ??
           this.slug(employee?.full_name ?? metric.employee_id),
@@ -887,6 +988,51 @@ export class SupabaseDataService {
         evaluation_date: metric.evaluated_at,
       };
     });
+  }
+
+  async getDashboardMembers(teamId: string) {
+    const team = await this.resolveV2Team(teamId);
+    const db = this.supabaseClient.getV2Client();
+    const bySprint = new Map<
+      string,
+      { employeeId: string; member: DashboardMember }[]
+    >();
+    const pageSize = 500;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await db
+        .from('sprint_member_metrics')
+        .select(
+          'id,sprint_id,employee_id,component_1_score,component_2_score,component_3_score,final_score,rating,comments,employee:employees!sprint_member_metrics_employee_id_fkey(full_name),sprints!sprint_member_metrics_sprint_id_fkey!inner(team_id)',
+        )
+        .eq('sprints.team_id', team.id)
+        .order('evaluated_at')
+        .order('id')
+        .range(offset, offset + pageSize - 1);
+      if (error) throw error;
+      const rows = data ?? [];
+      for (const row of rows) {
+        const sprintId = String(row.sprint_id);
+        const members = bySprint.get(sprintId) ?? [];
+        const employee = row.employee as unknown as {
+          full_name: string;
+        } | null;
+        members.push({
+          employeeId: row.employee_id,
+          member: {
+            id: row.id,
+            name: employee?.full_name ?? '',
+            total1: row.component_1_score,
+            total2: row.component_2_score,
+            total3: row.component_3_score,
+            total_final: row.final_score,
+            rating: row.rating,
+            comments: row.comments,
+          },
+        });
+        bySprint.set(sprintId, members);
+      }
+      if (rows.length < pageSize) return bySprint;
+    }
   }
 
   private mapV2Sprint(row: SprintRow, teamCode: string): Sprint {
@@ -918,11 +1064,83 @@ export class SupabaseDataService {
 
   async getRotationHistory(): Promise<RotationHistory[]> {
     const database = this.supabaseClient.getV2Client();
-    const { data: events, error } = await database
-      .from('team_rotation_events')
-      .select('*')
-      .order('effective_at', { ascending: false });
-    if (error) throw error;
+    const [legacy, absences, coverages] = await Promise.all([
+      database
+        .from('team_rotation_events')
+        .select('*')
+        .order('effective_at', { ascending: false }),
+      database
+        .from('employee_absences')
+        .select('id,employee_id,team_id,start_date,end_date,status,updated_at')
+        .eq('absence_type', 'vacation')
+        .is('replacement_employee_id', null)
+        .not('start_date', 'is', null)
+        .not('end_date', 'is', null),
+      database
+        .from('team_coverage_assignments')
+        .select('id,employee_id,team_id,start_date,end_date,cancelled_at'),
+    ]);
+    for (const result of [legacy, absences, coverages])
+      if (result.error) throw result.error;
+    const today = panamaDate();
+    const legacyEvents = legacy.data ?? [];
+    const recordedVacations = new Set<string>();
+    for (const event of legacyEvents) {
+      if (event.event_type !== 'vacation_start') continue;
+      const key = [event.employee_id, event.effective_at.slice(0, 10)];
+      recordedVacations.add(JSON.stringify(key));
+      recordedVacations.add(JSON.stringify([...key, event.from_team_id]));
+    }
+    const events = [...legacyEvents];
+    for (const a of absences.data ?? []) {
+      const cancelled = a.status === 'cancelled';
+      const key = [a.employee_id, a.start_date];
+      const recorded = recordedVacations.has(
+        JSON.stringify(a.team_id ? [...key, a.team_id] : key),
+      );
+      if (recorded) continue;
+      events.push({
+        id: `absence:${a.id}`,
+        employee_id: a.employee_id,
+        from_team_id: a.team_id,
+        to_team_id: null,
+        effective_at: cancelled ? a.updated_at : a.start_date,
+        event_type: cancelled ? 'vacation_cancelled' : 'vacation_start',
+      });
+      if (!cancelled && a.end_date < today)
+        events.push({
+          id: `absence:${a.id}:end`,
+          employee_id: a.employee_id,
+          from_team_id: null,
+          to_team_id: a.team_id,
+          effective_at: a.end_date,
+          event_type: 'vacation_end',
+        });
+    }
+    for (const c of coverages.data ?? []) {
+      events.push({
+        id: `coverage:${c.id}`,
+        employee_id: c.employee_id,
+        from_team_id: null,
+        to_team_id: c.team_id,
+        effective_at: c.cancelled_at ?? c.start_date,
+        event_type: c.cancelled_at ? 'coverage_cancelled' : 'assignment',
+      });
+      if (!c.cancelled_at && c.end_date < today)
+        events.push({
+          id: `coverage:${c.id}:end`,
+          employee_id: c.employee_id,
+          from_team_id: c.team_id,
+          to_team_id: null,
+          effective_at: c.end_date,
+          event_type: 'unassignment',
+        });
+    }
+    events.sort(
+      (a, b) =>
+        b.effective_at.localeCompare(a.effective_at) ||
+        a.id.localeCompare(b.id),
+    );
     if (!events?.length) return [];
     const employeeIds = [...new Set(events.map((event) => event.employee_id))];
     const teamIds = [
@@ -940,25 +1158,33 @@ export class SupabaseDataService {
         .from('employees')
         .select('id,employee_code,full_name')
         .in('id', employeeIds),
-      database.from('teams').select('id,code,name').in('id', teamIds),
+      teamIds.length
+        ? database.from('teams').select('id,code,name').in('id', teamIds)
+        : { data: [], error: null },
     ]);
     if (employeeError) throw employeeError;
     if (teamError) throw teamError;
     const employeesById = new Map(
       (employees ?? []).map((employee) => [employee.id, employee]),
     );
-    const teamsById = new Map((teams ?? []).map((team) => [team.id, team]));
+    const teamsById = new Map(
+      ((teams ?? []) as TeamSummaryRow[]).map(
+        (team) => [team.id, team] as const,
+      ),
+    );
     const legacyTypes: Record<string, string> = {
       rotation: 'rotacion',
       vacation_start: 'vacaciones',
       vacation_end: 'reintegracion',
+      vacation_cancelled: 'vacaciones-canceladas',
+      coverage_cancelled: 'cobertura-cancelada',
       assignment: 'cubriendo-vacaciones',
       unassignment: 'fin-cobertura-vacaciones',
     };
     return events.map((event) => {
       const employee = employeesById.get(event.employee_id);
-      const source = teamsById.get(event.from_team_id);
-      const destination = teamsById.get(event.to_team_id);
+      const source = teamsById.get(String(event.from_team_id));
+      const destination = teamsById.get(String(event.to_team_id));
       return {
         id: event.id,
         date: event.effective_at,
@@ -975,11 +1201,9 @@ export class SupabaseDataService {
   }
 
   async manageEmployeeMovement(input: {
-    action: 'rotate' | 'vacation_start' | 'vacation_end';
     personnelId: string;
     sourceTeamId?: string;
     destinationTeamId?: string;
-    replacementId?: string;
     createdBy?: string;
   }) {
     const database = this.supabaseClient.getV2Client();
@@ -990,17 +1214,14 @@ export class SupabaseDataService {
     const destinationTeam = input.destinationTeamId
       ? await this.resolveV2Team(input.destinationTeamId)
       : null;
-    const replacement = input.replacementId
-      ? await this.resolveV2Employee(input.replacementId)
-      : null;
     const { data: movementId, error } = await database.rpc(
       'manage_employee_movement',
       {
-        p_action: input.action,
+        p_action: 'rotate',
         p_employee_id: employee.id,
         p_source_team_id: sourceTeam?.id ?? null,
         p_destination_team_id: destinationTeam?.id ?? null,
-        p_replacement_id: replacement?.id ?? null,
+        p_replacement_id: null,
         p_created_by: input.createdBy ?? null,
       },
     );
@@ -1719,41 +1940,6 @@ export class SupabaseDataService {
     const rawEvaluatedMembers = activeSprint
       ? await this.getMembersBySprint(teamId, activeSprint.id)
       : [];
-    const evaluatedNames = rawEvaluatedMembers.map((e) =>
-      String(e.name || '')
-        .toLowerCase()
-        .trim(),
-    );
-    const employee = await this.getEmployeeByTeam(teamId);
-    const teamMembers = employee
-      .filter((p) => {
-        const role = String(p.role || '')
-          .toLowerCase()
-          .trim();
-        const onVacation = p.onVacation === true;
-        const name = String(p.name || '')
-          .toLowerCase()
-          .trim();
-        const alreadyEvaluated = evaluatedNames.includes(name);
-        const isArchitect = role === 'arquitecto';
-        const replacementStart = p.replacementStartSprintId
-          ? this.getSprintNumero(p.replacementStartSprintId)
-          : 0;
-
-        return (
-          !alreadyEvaluated &&
-          !isArchitect &&
-          !onVacation &&
-          replacementStart <= sprintNumber
-        );
-      })
-      .map((p) => ({
-        name: p.name,
-        role: p.role,
-        onVacation: p.onVacation ?? false,
-        replacementStartSprintId: p.replacementStartSprintId ?? null,
-      }));
-
     const dates = { startDate: '', endDate: '' };
     if (activeSprint) {
       dates.startDate = activeSprint.start_date
@@ -1772,6 +1958,26 @@ export class SupabaseDataService {
       dates.startDate = lunes.toISOString().split('T')[0];
       dates.endDate = viernes.toISOString().split('T')[0];
     }
+
+    const evaluatedIds = new Set(
+      rawEvaluatedMembers.map(({ employeeId }) => employeeId),
+    );
+    const members = await this.getEffectiveMembers(
+      teamId,
+      dates.startDate,
+      dates.endDate,
+    );
+    const teamMembers = members
+      .filter(
+        (person) =>
+          person.evaluable && !evaluatedIds.has(person.employeeId ?? ''),
+      )
+      .map(({ name, role, onVacation, replacementStartSprintId }) => ({
+        name,
+        role,
+        onVacation,
+        replacementStartSprintId: replacementStartSprintId ?? null,
+      }));
 
     return {
       sprintId,

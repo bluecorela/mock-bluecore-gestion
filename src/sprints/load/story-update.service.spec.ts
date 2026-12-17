@@ -27,6 +27,8 @@ const story = () => ({
     name: 'Sprint-3',
     team_id: 't',
     status: 'in_progress',
+    start_date: '2026-12-01',
+    end_date: '2026-12-15',
     teams: { name: 'Equipo' },
   },
 });
@@ -324,7 +326,7 @@ describe('StoryUpdateService', () => {
         storyPoints: 5,
         confirmationToken: preview.confirmationToken!,
       }),
-    ).toEqual({ id: 'hu', storyPoints: 5 });
+    ).toEqual({ id: 'hu', storyPoints: 5, assignedEmployeeName: null });
     expect(repo.updateStoryById).toHaveBeenCalledWith(
       't',
       's',
@@ -364,6 +366,7 @@ describe('StoryUpdateService', () => {
       id: 'hu',
       externalSource: 'azure',
       externalKey: 'HT-13',
+      assignedEmployeeName: null,
     });
     expect(repo.updateStoryById).toHaveBeenCalledWith(
       't',
@@ -390,4 +393,35 @@ describe('StoryUpdateService', () => {
       }),
     ).rejects.toMatchObject({ status: 409, message });
   });
+  it.each(['parcial', 'completo'])(
+    'usa las fechas del sprint encontrado por código: %s',
+    async (kind) => {
+      repo.findAssigneeMembers.mockResolvedValue([
+        {
+          id: 'p',
+          name: 'Ana Pérez',
+          email: 'person@example.com',
+          onVacation: { kind, dates: [] },
+        },
+      ]);
+      const preview = await service.previewByCode('HU-7', user, {
+        assigneeEmail: 'person@example.com',
+      });
+      expect(repo.findAssigneeMembers).toHaveBeenCalledWith(
+        't',
+        '2026-12-01',
+        '2026-12-15',
+      );
+      if (kind === 'parcial')
+        expect(preview.warnings).toEqual([
+          { row: 1, message: expect.stringContaining('parte del sprint') },
+        ]);
+      else
+        expect(preview.blocked).toEqual([
+          expect.objectContaining({
+            message: expect.stringContaining('todo el sprint'),
+          }),
+        ]);
+    },
+  );
 });

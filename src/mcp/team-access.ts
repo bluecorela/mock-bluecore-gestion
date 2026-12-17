@@ -8,6 +8,7 @@ export function assertMcpTeamAccess(
   ledTeams: readonly LedTeam[] | null,
   teamId: string,
   role?: TeamLeaderRole,
+  message?: string,
 ): void {
   if (
     ledTeams &&
@@ -19,9 +20,10 @@ export function assertMcpTeamAccess(
   ) {
     throw new ApiError(
       403,
-      role === 'ARCHITECT'
-        ? 'Solo el Arquitecto del equipo puede crear sprints'
-        : 'No tienes acceso a este equipo',
+      message ??
+        (role === 'ARCHITECT'
+          ? 'Solo el Arquitecto del equipo puede crear sprints'
+          : 'No tienes acceso a este equipo'),
     );
   }
 }

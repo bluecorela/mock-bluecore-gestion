@@ -9,6 +9,46 @@ import { RolesGuard } from '../../auth/roles.guard';
 import type { ExecutionContext } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 
+describe('SprintsController listado', () => {
+  it('permite el atajo de sprint al Arquitecto designado con otro rol y rechaza a un integrante sin designación', async () => {
+    const service = { findByTeam: jest.fn().mockResolvedValue([]) };
+    const organization = {
+      assertTeamLeader: jest.fn(),
+      assertTeamAccess: jest.fn(),
+    };
+    const module = await Test.createTestingModule({
+      controllers: [SprintsController],
+      providers: [
+        { provide: SprintsService, useValue: service },
+        { provide: OrganizationService, useValue: organization },
+      ],
+    })
+      .overrideGuard(AuthGuard)
+      .useValue({ canActivate: () => true })
+      .compile();
+    const controller = module.get(SprintsController);
+    const user = { role: 'Ingeniero de Software' } as AuthenticatedUser;
+    const context = {
+      getHandler: () => SprintsController.prototype.findByTeam,
+      getClass: () => SprintsController,
+      switchToHttp: () => ({ getRequest: () => ({ user }) }),
+    } as unknown as ExecutionContext;
+    expect(new RolesGuard(new Reflector()).canActivate(context)).toBe(true);
+    await expect(controller.findByTeam('team', {}, user)).resolves.toEqual([]);
+    expect(organization.assertTeamLeader).toHaveBeenCalledWith('team', user, [
+      'ARCHITECT',
+    ]);
+    expect(organization.assertTeamAccess).toHaveBeenCalledWith('team', user);
+    expect(service.findByTeam).toHaveBeenCalledTimes(1);
+
+    organization.assertTeamLeader.mockRejectedValue(new ForbiddenException());
+    await expect(controller.findByTeam('other', {}, user)).rejects.toThrow(
+      ForbiddenException,
+    );
+    expect(service.findByTeam).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('SprintsController eliminar', () => {
   it('verifica equipo antes de delegar', async () => {
     const service = { remove: jest.fn() };

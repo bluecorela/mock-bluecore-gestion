@@ -35,10 +35,12 @@ import {
 } from '../dto/sprint-query.dto';
 import { SprintsService } from '../services/sprints.service';
 
+const sprintRoles = ['Admin', 'Scrum Master', 'Arquitecto'];
+
 @ApiTags('Sprints')
 @ApiBearerAuth()
 @UseGuards(AuthGuard, RolesGuard)
-@Roles('Admin', 'Scrum Master', 'Arquitecto')
+@Roles(...sprintRoles)
 @Controller('v2/teams/:teamId/sprints')
 export class SprintsController {
   constructor(
@@ -47,6 +49,7 @@ export class SprintsController {
   ) {}
 
   @Get()
+  @Roles()
   @ApiOperation({ summary: 'List a team’s sprints' })
   @ApiQuery({ name: 'status', required: false, example: 'in_progress' })
   async findByTeam(
@@ -54,6 +57,10 @@ export class SprintsController {
     @Query() query: SprintListQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    if (!user.role || !sprintRoles.includes(user.role))
+      await this.organizationService.assertTeamLeader(teamId, user, [
+        'ARCHITECT',
+      ]);
     await this.organizationService.assertTeamAccess(teamId, user);
     return this.service.findByTeam(teamId, query.status);
   }

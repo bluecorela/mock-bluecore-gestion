@@ -24,6 +24,10 @@ describe('StoryLoadService', () => {
     findAssigneeDirectory: jest.fn(),
     apply: jest.fn(),
   };
+  const leaders = [
+    { id: 'a', name: 'Architect', email: 'arch@b.com' },
+    { id: 'sm', name: 'Scrum Master', email: 'sm@b.com' },
+  ];
   const org = { findTeamLeaders: jest.fn() };
   const existingStory = (values: Record<string, unknown> = {}) => ({
     id: 'old',
@@ -51,7 +55,7 @@ describe('StoryLoadService', () => {
     });
     repo.findStoriesByCodes.mockResolvedValue([]);
     repo.findStoriesByReferences.mockResolvedValue([]);
-    repo.findAssigneeMembers.mockResolvedValue([]);
+    repo.findAssigneeMembers.mockResolvedValue(leaders);
     repo.findAssigneeDirectory.mockResolvedValue([]);
     org.findTeamLeaders.mockResolvedValue({
       architect: { id: 'a', email: 'arch@b.com' },
@@ -158,9 +162,13 @@ describe('StoryLoadService', () => {
     }).compile();
     const loads = module.get(StoryLoadRepository);
     const sprints = module.get(SprintsRepository);
-    repo.apply.mockImplementation(loads.apply.bind(loads));
+    repo.apply.mockImplementation(
+      (...args: Parameters<StoryLoadRepository['apply']>) =>
+        loads.apply(...args),
+    );
     sprint.createWithStoryLoad.mockImplementation(
-      sprints.createWithStoryLoad.bind(sprints),
+      (...args: Parameters<SprintsRepository['createWithStoryLoad']>) =>
+        sprints.createWithStoryLoad(...args),
     );
     const preview = await service.preview('t', 's', user, dto);
     await service.apply('t', 's', user, {
@@ -418,6 +426,7 @@ describe('StoryLoadService', () => {
       ],
     };
     repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
       { id: 'first', email: 'a@x.com' },
       { id: 'unused', email: 'unused@x.com' },
     ]);
@@ -447,6 +456,7 @@ describe('StoryLoadService', () => {
       }),
     );
     repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
       { id: 'first', email: 'a@x.com' },
     ]);
     await service.apply('t', 's', user, {
@@ -463,6 +473,7 @@ describe('StoryLoadService', () => {
     ['outside', 'Fuera del equipo'],
   ])('shows current assignee %s as %s', async (assignedEmployeeId, from) => {
     repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
       { id: 'member', email: 'member@b.com' },
     ]);
     repo.findStoriesByCodes.mockResolvedValue([
@@ -472,6 +483,7 @@ describe('StoryLoadService', () => {
       }),
     ]);
     repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
       { id: 'member', email: 'member@b.com' },
       { id: 'new', email: 'new@b.com' },
     ]);
@@ -851,5 +863,97 @@ describe('StoryLoadService', () => {
       status: 409,
       message: 'Esta confirmación ya se usó',
     });
+  });
+  it.each(['existing', 'new'] as const)(
+    'usa el período %s y distingue vacaciones parciales y completas',
+    async (entry) => {
+      const start = entry === 'new' ? config.startDate : '2026-12-01';
+      const end = entry === 'new' ? config.endDate : '2026-12-15';
+      sprint.findById.mockResolvedValue({
+        id: 's',
+        name: 'Sprint-1',
+        status: 'planned',
+        startDate: start,
+        endDate: end,
+      });
+      repo.findAssigneeMembers.mockImplementation((_team, from, to) => {
+        expect([from, to]).toEqual([start, end]);
+        return Promise.resolve([
+          {
+            id: 'partial',
+            name: 'Ana Pérez',
+            email: 'partial@x.com',
+            onVacation: { kind: 'parcial', dates: [] },
+          },
+          {
+            id: 'full',
+            name: 'Eva Pérez',
+            email: 'full@x.com',
+            onVacation: { kind: 'completo', dates: [] },
+          },
+        ]);
+      });
+      const input = {
+        stories: [
+          { ...dto.stories[0], assigneeEmail: 'partial@x.com' },
+          { ...dto.stories[0], assigneeEmail: 'full@x.com' },
+        ],
+      };
+      const preview =
+        entry === 'new'
+          ? await service.previewNewSprint('t', user, config, input)
+          : await service.preview('t', 's', user, input);
+      expect(preview.creates).toHaveLength(1);
+      expect(preview.warnings).toEqual([
+        { row: 1, message: expect.stringContaining('parte del sprint') },
+      ]);
+      expect(preview.blocked).toEqual([
+        expect.objectContaining({
+          row: 2,
+          message: expect.stringContaining('todo el sprint'),
+        }),
+      ]);
+    },
+  );
+  it('avisa si conserva al responsable de vacaciones y bloquea cambiar otra HU a esa persona', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ assigned_employee_id: 'full' }),
+      existingStory({ id: 'other', code: 'HU-8', assigned_employee_id: 'a' }),
+    ]);
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
+      {
+        id: 'full',
+        name: 'Eva Pérez',
+        email: 'full@x.com',
+        onVacation: { kind: 'completo', dates: [] },
+      },
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: ['HU-7', 'HU-8'].map((code) => ({
+        ...dto.stories[0],
+        code,
+        description: 'Cambio',
+        assigneeEmail: 'full@x.com',
+      })),
+    });
+    expect(preview.updates).toEqual([
+      expect.objectContaining({
+        code: 'HU-7',
+        changes: { description: { from: null, to: 'Cambio' } },
+      }),
+    ]);
+    expect(preview.warnings).toEqual([
+      {
+        row: 1,
+        message: expect.stringContaining('Se conservará como responsable'),
+      },
+    ]);
+    expect(preview.blocked).toEqual([
+      expect.objectContaining({
+        row: 2,
+        message: expect.stringContaining('Elige otro responsable'),
+      }),
+    ]);
   });
 });

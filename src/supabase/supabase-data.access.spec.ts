@@ -297,7 +297,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
             };
           case 'team_memberships':
           case 'employee_roles':
-          case 'employee_absences':
+          case 'current_absences':
           case 'performance_evaluations':
             return readQuery([]);
           default:
@@ -427,7 +427,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
                 team_id: team.id,
               })),
             );
-          case 'employee_absences':
+          case 'current_absences':
           case 'team_projects':
             return readQuery([]);
           case 'performance_cycles':

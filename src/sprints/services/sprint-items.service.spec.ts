@@ -6,6 +6,9 @@ import { SprintsRepository } from '../repositories/sprints.repository';
 describe('SprintItemsService', () => {
   const itemsRepository = {
     update: jest.fn(),
+    create: jest.fn(),
+    nextCode: jest.fn(),
+    findStoryAssignee: jest.fn(),
     findAll: jest.fn(),
     createInitiative: jest.fn(),
     updateInitiative: jest.fn(),
@@ -73,7 +76,7 @@ describe('SprintItemsService', () => {
         code: ' hu-1 ',
         name: 'Nombre actualizado',
       }),
-    ).resolves.toEqual({ id: 'item-id' });
+    ).resolves.toEqual({ id: 'item-id', warnings: [] });
 
     expect(itemsRepository.update).toHaveBeenCalledWith(
       'sprint_user_stories',
@@ -177,4 +180,52 @@ describe('SprintItemsService', () => {
       { status: 'monitoring', resolved_at: null },
     );
   });
+  it.each(['create', 'update'] as const)(
+    '%s devuelve el aviso parcial y guarda la HU',
+    async (operation) => {
+      sprintsRepository.findById.mockResolvedValue({
+        teamId: 'team-id',
+        id: 'sprint-id',
+        status: 'in_progress',
+        startDate: '2026-12-17',
+        endDate: '2026-12-19',
+      });
+      itemsRepository.findAll.mockResolvedValue([
+        { id: 'item-id', assignedEmployeeId: 'ana' },
+      ]);
+      itemsRepository.findStoryAssignee.mockResolvedValue({
+        name: 'Ana',
+        onVacation: {
+          kind: 'parcial',
+          dates: [{ startDate: '2026-12-17', endDate: '2026-12-17' }],
+        },
+      });
+      itemsRepository.create.mockResolvedValue({ id: 'item-id' });
+      const result =
+        operation === 'create'
+          ? service.create('team-id', 'sprint-id', 'stories', {
+              name: 'HU',
+              assignedEmployeeId: 'ana',
+            })
+          : service.update('team-id', 'sprint-id', 'item-id', 'stories', {
+              name: 'HU',
+            });
+      await expect(result).resolves.toMatchObject({
+        id: 'item-id',
+        warnings: [
+          {
+            code: 'ASSIGNEE_PARTIAL_VACATION',
+            message: expect.stringContaining('parte del sprint'),
+          },
+        ],
+      });
+      expect(itemsRepository.findStoryAssignee).toHaveBeenCalledWith(
+        'team-id',
+        '2026-12-17',
+        '2026-12-19',
+        'ana',
+      );
+      expect(itemsRepository[operation]).toHaveBeenCalled();
+    },
+  );
 });

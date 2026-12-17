@@ -1,9 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import {
-  RotatePersonnelDto,
-  VacationDto,
-  ReintegrateDto,
-} from './dto/rotation.dto';
+import { RotatePersonnelDto } from './dto/rotation.dto';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
 
 import { teamExceptionFromSupabase } from '../team-admin/team-error-codes';
@@ -39,34 +35,12 @@ export class RotationService {
 
   async rotatePersonnel(data: RotatePersonnelDto, createdBy?: string) {
     const result = await this.move({
-      action: 'rotate',
       personnelId: data.personnelId,
       sourceTeamId: data.sourceTeamId,
       destinationTeamId: data.destinationTeamId,
       createdBy,
     });
     return { message: 'Rotación exitosa', ...result };
-  }
-
-  async sendOnVacation(data: VacationDto, createdBy?: string) {
-    const result = await this.move({
-      action: 'vacation_start',
-      personnelId: data.personnelId,
-      sourceTeamId: data.sourceTeamId,
-      replacementId: data.replacementId,
-      createdBy,
-    });
-    return { message: 'Enviado a vacaciones', ...result };
-  }
-
-  async reintegratePersonnel(data: ReintegrateDto, createdBy?: string) {
-    const result = await this.move({
-      action: 'vacation_end',
-      personnelId: data.personnelId,
-      destinationTeamId: data.destinationTeamId,
-      createdBy,
-    });
-    return { message: 'Reintegrado exitosamente', ...result };
   }
 
   private async move(

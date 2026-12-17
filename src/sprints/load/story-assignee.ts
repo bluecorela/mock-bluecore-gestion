@@ -1,9 +1,11 @@
+import type { SprintPerson } from '../../coverages/coverage-reads';
 import type { StoryLoadItemDto } from './story-load.dto';
 
 export interface AssigneeIdentity {
   id: string;
   name: string | null;
   email: string | null;
+  onVacation?: SprintPerson['onVacation'];
 }
 
 export interface AssigneeTeam {

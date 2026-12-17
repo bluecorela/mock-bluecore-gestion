@@ -258,7 +258,7 @@ describe('Planificación de equipos', () => {
       'Ána Pérez está en el Pool de Vacaciones. ¿Va a cubrir temporalmente en Destino o pasa definitivamente a ese equipo?',
     ]);
     expect(preview(false)).toMatchObject({
-      avisos: [expect.stringContaining('Rotación')],
+      avisos: [expect.stringContaining('planificar_cobertura')],
       steps: [],
     });
     expect(preview(true).cambios).toEqual([

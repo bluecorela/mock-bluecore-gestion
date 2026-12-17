@@ -148,6 +148,8 @@ export class SprintsService {
       selectedSprint,
       nextDisplayNumber,
       dashboard,
+      assignableEmployees: dashboard?.assignableEmployees ?? [],
+      coverageWarnings: dashboard?.coverageWarnings ?? [],
       activeInitiatives,
       historicalDashboards,
     };
@@ -171,7 +173,7 @@ export class SprintsService {
 
     return Promise.all(
       sprints.map(async (sprint) => {
-        const dashboard = await this.dashboard(teamId, sprint.id);
+        const dashboard = await this.dashboard(teamId, sprint.id, false);
         return {
           sprint: dashboard.sprint,
           initiatives: dashboard.initiatives,
@@ -496,7 +498,7 @@ export class SprintsService {
     };
   }
 
-  async dashboard(teamId: string, sprintId: string) {
+  async dashboard(teamId: string, sprintId: string, includeAssignments = true) {
     const dashboard = await this.repository.findDashboard(teamId, sprintId);
     if (!dashboard) throw sprintErrorException('SPRINT_NOT_FOUND');
     const [initiatives, stories, sprint, transfers, incomingTransfers] =
@@ -507,6 +509,17 @@ export class SprintsService {
         this.repository.findTransfersOut(sprintId),
         this.repository.findTransfersIn(sprintId),
       ]);
+    const [assignableEmployees, coverageWarnings] =
+      sprint && includeAssignments
+        ? await Promise.all([
+            this.repository.findAssignableEmployees(
+              sprint.teamId,
+              sprint.startDate,
+              sprint.endDate,
+            ),
+            this.repository.findCoverageWarnings(sprint.teamId, sprint.id),
+          ])
+        : [[], []];
     const storyCounts = stories.reduce<{
       planned: number;
       inProgress: number;
@@ -602,6 +615,8 @@ export class SprintsService {
     );
     return {
       ...dashboard,
+      assignableEmployees,
+      coverageWarnings,
       sprint: {
         ...dashboard.sprint,
         closedScopePoints: sprint?.closedScopePoints ?? null,

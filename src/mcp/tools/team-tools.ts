@@ -29,7 +29,7 @@ const member = z.object({
     .boolean()
     .optional()
     .describe(
-      'Respuesta del Admin para alguien del Pool. true es traslado definitivo y false es cobertura en Rotación.',
+      'Respuesta del Admin para alguien del Pool. true es traslado definitivo y false remite a planificar_cobertura.',
     ),
   equipo_origen_id: z.guid().optional(),
   designar_como_lider: z.boolean().optional(),

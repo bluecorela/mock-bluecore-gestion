@@ -210,7 +210,7 @@ export function planCreate(
     const team = findTeam(input.equipo_id, ctx, result.errors);
     if (team?.code === POOL_TEAM_CODE)
       result.errors.push(
-        'No se puede dar de alta en el pool de vacaciones; usa Rotación en la web',
+        'Para registrar vacaciones, el Admin usa Rotación. Para cubrir un equipo, usa planificar_cobertura.',
       );
     result.summary = `Crear a ${input.nombre} como ${input.rol} en ${team?.name ?? input.equipo_id}`;
     if (input.designar_como_lider) {
@@ -402,6 +402,9 @@ export function rejectActiveStories(
   }
 }
 
+const vacationOrCoverageMessage =
+  'Tiene vacaciones activas o una cobertura vigente o futura. Solo el Admin cierra vacaciones en Rotación. Para cerrar la cobertura, el Arquitecto usa el cuadro de sprints y el Admin usa Rotación.';
+
 export function planMove(
   input: MoveRow,
   ctx: PlanContext,
@@ -416,14 +419,12 @@ export function planMove(
   const destination = findTeam(input.equipo_destino_id, ctx, result.errors);
   if (destination?.code === POOL_TEAM_CODE)
     result.errors.push(
-      'No se puede mover al pool de vacaciones; usa Rotación en la web',
+      'Para vacaciones, el Admin usa Rotación. Para una cobertura temporal, usa planificar_cobertura.',
     );
   if (!person) return result;
   rejectInactive(person, result.errors);
   if (person.onVacationOrCovering)
-    result.errors.push(
-      'Tiene vacaciones activas o está cubriendo; usa Rotación en la web',
-    );
+    result.errors.push(vacationOrCoverageMessage);
   const sourceId = resolveSource(
     person,
     input.equipo_origen_id,
@@ -502,12 +503,10 @@ export function planDesignate(
       ? findTeam(sourceId, ctx, result.errors)
       : undefined;
     if (person.onVacationOrCovering)
-      result.errors.push(
-        'Tiene vacaciones activas o está cubriendo; usa Rotación en la web',
-      );
+      result.errors.push(vacationOrCoverageMessage);
     if (team?.code === POOL_TEAM_CODE)
       result.errors.push(
-        'No se puede mover al pool de vacaciones; usa Rotación en la web',
+        'Para vacaciones, el Admin usa Rotación. Para una cobertura temporal, usa planificar_cobertura.',
       );
     if (person.id)
       result.resolvedMove = {

@@ -50,6 +50,7 @@ export interface Sprint {
 
 export interface SprintMember {
   id: string;
+  employeeId?: string;
   employeeCode: string;
   sprint_id: string;
   team_id: string;
@@ -66,13 +67,6 @@ export interface SprintMember {
   comments: string | null;
   evaluated_by: string | null;
   evaluation_date: string | null;
-}
-
-export interface CurrentEngineer {
-  id: string;
-  name: string;
-  replacementStartSprintId: string | null;
-  onVacation: boolean | null;
 }
 
 export interface DashboardMember {

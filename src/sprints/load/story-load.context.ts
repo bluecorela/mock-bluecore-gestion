@@ -1,4 +1,3 @@
-import type { OrganizationService } from '../../organization/services/organization.service';
 import type { StoryLoadItemDto } from './story-load.dto';
 import { planStoryLoad, type StoryLoadContext } from './story-load.planner';
 import {
@@ -8,8 +7,7 @@ import {
 
 export async function buildStoryLoadPlan(
   repository: StoryLoadRepository,
-  organization: OrganizationService,
-  sprint: StoryLoadContext['sprint'],
+  sprint: StoryLoadContext['sprint'] & { startDate: string; endDate: string },
   rows: StoryLoadItemDto[],
   knownStories: StoryLoadContext['stories'] = [],
 ) {
@@ -36,7 +34,7 @@ export async function buildStoryLoadPlan(
       ),
     ]),
   ];
-  const [matches, jira, azure, members, leaders] = await Promise.all([
+  const [matches, jira, azure, members] = await Promise.all([
     codes.length ? repository.findStoriesByCodes(codes) : [],
     jiraKeys.length
       ? repository.findStoriesByReferences(sprint.teamId, 'jira', jiraKeys)
@@ -44,18 +42,12 @@ export async function buildStoryLoadPlan(
     azureKeys.length
       ? repository.findStoriesByReferences(sprint.teamId, 'azure', azureKeys)
       : [],
-    repository.findAssigneeMembers(sprint.teamId),
-    organization.findTeamLeaders(sprint.teamId),
+    repository.findAssigneeMembers(
+      sprint.teamId,
+      sprint.startDate,
+      sprint.endDate,
+    ),
   ]);
-  const people = new Map(members.map((member) => [member.id, member]));
-  for (const leader of [leaders.architect, leaders.scrumMaster]) {
-    if (leader)
-      people.set(leader.id, {
-        id: leader.id,
-        name: leader.fullName ?? null,
-        email: leader.email?.trim().toLowerCase() || null,
-      });
-  }
   const stories = new Map(
     [...matches, ...jira, ...azure].map((match) => [
       match.id,
@@ -66,7 +58,7 @@ export async function buildStoryLoadPlan(
   const context = {
     sprint,
     stories: [...stories.values()],
-    team: [...people.values()],
+    team: members,
   };
   const plan = planStoryLoad(rows, context);
   if (!plan.needsDirectory) return plan;

@@ -15,6 +15,11 @@ import {
 import { sprintReference } from './tools/sprint-reference';
 import { createReadTools } from './tools/read-tools';
 import {
+  coverageDescriptions,
+  coverageSchemas,
+  createCoverageTools,
+} from './tools/coverage-tools';
+import {
   createUserTools,
   userSchemas,
   userDescriptions,
@@ -77,8 +82,30 @@ export function createServer(
   );
 
   const scope = admin ? null : ledTeams;
+  const canPlan = admin || ledTeams.some(({ role }) => role === 'ARCHITECT');
   const tools = createReadTools(api, admin, scope);
   const writes = createWriteTools(api, cache, me.supabaseUserId, scope);
+  const coverages = createCoverageTools(api, cache, me.supabaseUserId, scope);
+  server.registerTool(
+    'listar_coberturas',
+    {
+      description: coverageDescriptions.listar_coberturas,
+      inputSchema: coverageSchemas.listar_coberturas.shape,
+      annotations: { readOnlyHint: true },
+    },
+    coverages.listar_coberturas,
+  );
+  if (canPlan) {
+    server.registerTool(
+      'planificar_cobertura',
+      {
+        description: coverageDescriptions.planificar_cobertura,
+        inputSchema: coverageSchemas.planificar_cobertura.shape,
+        annotations: { readOnlyHint: false, destructiveHint: false },
+      },
+      coverages.planificar_cobertura,
+    );
+  }
   server.registerTool(
     'cargar_historias',
     {
@@ -95,7 +122,7 @@ export function createServer(
     },
     writes.actualizar_historia,
   );
-  if (admin || ledTeams.some(({ role }) => role === 'ARCHITECT')) {
+  if (canPlan) {
     server.registerTool(
       'crear_sprint',
       {

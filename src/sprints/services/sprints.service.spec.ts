@@ -46,6 +46,8 @@ describe('SprintsService initialContext', () => {
 
   const repository = {
     findDashboard: jest.fn(),
+    findAssignableEmployees: jest.fn().mockResolvedValue([]),
+    findCoverageWarnings: jest.fn().mockResolvedValue([]),
     findNextPlannedSprint: jest.fn(),
     findTransfersOut: jest.fn(),
     findTransfersIn: jest.fn(),
@@ -479,6 +481,69 @@ describe('SprintsService initialContext', () => {
     expect(repository.findByTeam).toHaveBeenCalledTimes(1);
   });
 
+  it('entrega asignables y P2 del sprint seleccionado en el contexto inicial y su dashboard', async () => {
+    const selected = sprint('selected', 4, 'in_progress');
+    const planned = sprint('future', 5, 'planned');
+    repository.findByTeam.mockResolvedValue([selected, planned]);
+    repository.findById.mockResolvedValue(selected);
+    repository.findDashboard.mockResolvedValue({
+      sprint: selected,
+      stories: {},
+      initiatives: {},
+      bugs: {},
+      risks: {},
+    });
+    itemsRepository.countBySprint.mockResolvedValue(0);
+    itemsRepository.findAll.mockResolvedValue([]);
+    const people = [
+      {
+        id: 'replacement',
+        name: 'Ana',
+        kind: 'coverage',
+        coverageUntil: selected.endDate,
+        onVacation: null,
+      },
+      {
+        id: 'holder',
+        name: 'Bea',
+        kind: 'regular',
+        coverageUntil: null,
+        onVacation: {
+          kind: 'completo',
+          dates: [{ startDate: selected.startDate, endDate: selected.endDate }],
+        },
+      },
+    ];
+    const warnings = [
+      {
+        sprintId: selected.id,
+        storyId: 'hu',
+        employeeId: 'previous',
+        reason: 'cancelled',
+        coverageUntil: null,
+      },
+    ];
+    repository.findAssignableEmployees.mockResolvedValueOnce(people);
+    repository.findCoverageWarnings.mockResolvedValueOnce(warnings);
+    await expect(
+      service.initialContext('team-id', '2026-09-16'),
+    ).resolves.toMatchObject({
+      employees: [],
+      assignableEmployees: people,
+      coverageWarnings: warnings,
+      dashboard: { assignableEmployees: people, coverageWarnings: warnings },
+    });
+    expect(repository.findAssignableEmployees).toHaveBeenCalledWith(
+      'team-id',
+      selected.startDate,
+      selected.endDate,
+    );
+    expect(repository.findCoverageWarnings).toHaveBeenCalledWith(
+      'team-id',
+      selected.id,
+    );
+  });
+
   it('returns team initiatives even if the team has no sprint', async () => {
     repository.findByTeam.mockResolvedValue([]);
 
@@ -799,7 +864,10 @@ describe('SprintsService initialContext', () => {
         { ...input, displayNumber: 5 },
         user,
       );
-      expect(preview.sprint).toMatchObject({ displayNumber: 5, name: 'Sprint-5' });
+      expect(preview.sprint).toMatchObject({
+        displayNumber: 5,
+        name: 'Sprint-5',
+      });
     });
 
     it.each(['', '   ', undefined])(

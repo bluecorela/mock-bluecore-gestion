@@ -4,7 +4,6 @@ import {
   Injectable,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
-import { OrganizationService } from '../../organization/services/organization.service';
 import { SprintsRepository } from '../repositories/sprints.repository';
 import { sprintErrorException } from '../sprint-error-codes';
 import {
@@ -28,7 +27,6 @@ export class StoryLoadService {
   constructor(
     private readonly repository: StoryLoadRepository,
     private readonly sprintRepository: SprintsRepository,
-    private readonly organization: OrganizationService,
     private readonly confirmations: LoadConfirmationService,
   ) {}
 
@@ -151,7 +149,6 @@ export class StoryLoadService {
     const stories = normalizeStoryRows(dto.stories);
     const plan = await buildStoryLoadPlan(
       this.repository,
-      this.organization,
       { ...sprint, teamId },
       stories,
     );
@@ -178,8 +175,14 @@ export class StoryLoadService {
     const stories = normalizeStoryRows(dto.stories);
     const plan = await buildStoryLoadPlan(
       this.repository,
-      this.organization,
-      { id: null, name: 'Sprint nuevo', status: 'planned', teamId },
+      {
+        id: null,
+        name: 'Sprint nuevo',
+        status: 'planned',
+        teamId,
+        startDate: String(sprint.startDate).trim(),
+        endDate: String(sprint.endDate).trim(),
+      },
       stories,
     );
     const { architectId, scrumMasterId, ...configuration } = sprint;

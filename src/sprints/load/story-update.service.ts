@@ -79,7 +79,8 @@ export class StoryUpdateService {
     );
     if (!canConfirmStoryLoad(plan))
       throw sprintErrorException('LOAD_PREVIEW_CHANGED');
-    const { code: _code, ...payload } = plan.updates[0].dbRow;
+    const payload = { ...plan.updates[0].dbRow };
+    delete payload.code;
     const result = await this.repository.updateStoryById(
       match.sprints.team_id,
       match.sprint_id,
@@ -88,7 +89,10 @@ export class StoryUpdateService {
       confirmationId,
       input.employeeId,
     );
-    return mapSprintItem(result);
+    return {
+      ...mapSprintItem(result),
+      assignedEmployeeName: plan.updates[0].assignee?.name ?? null,
+    };
   }
 
   private async prepare(
@@ -151,8 +155,11 @@ export class StoryUpdateService {
     const existing = mapLoadStory(match);
     const plan = await buildStoryLoadPlan(
       this.repository,
-      this.organization,
-      existing.sprint,
+      {
+        ...existing.sprint,
+        startDate: match.sprints.start_date,
+        endDate: match.sprints.end_date,
+      },
       [{ code, ...story }],
       [existing],
     );

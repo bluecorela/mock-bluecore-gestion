@@ -16,9 +16,14 @@ describe('TeamsService', () => {
     saveEvaluation: jest.fn(),
     getTeam: jest.fn(),
     getEmployeeByTeam: jest.fn(),
+    getEffectiveMembers: jest.fn().mockResolvedValue([]),
     findLegacyTeamsForUser: jest.fn(),
     findLedTeams: jest.fn().mockResolvedValue([]),
     getSprintsByTeam: jest.fn(),
+    getDashboardMembers: jest.fn().mockResolvedValue(new Map()),
+    getDashboardPersonnel: jest
+      .fn()
+      .mockResolvedValue({ totalMembers: 0, metricPeople: new Map() }),
     getRotationHistory: jest.fn(),
     getSprintEvaluationStatus: jest.fn(),
     getSprint: jest.fn(),
@@ -51,6 +56,145 @@ describe('TeamsService', () => {
 
     await expect(service.create(input)).resolves.toEqual(result);
     expect(dataService.createTeam).toHaveBeenCalledWith(input);
+  });
+
+  it('promedia al ingeniero vinculado por proyecto y a quien cubrió el sprint', async () => {
+    jest
+      .spyOn(dataService, 'getTeam')
+      .mockResolvedValue({ id: 'team', name: 'Alfa' });
+    jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([]);
+    jest.spyOn(dataService, 'getSprintsByTeam').mockResolvedValue([
+      {
+        id: 'sprint',
+        code: 'sprint-1',
+        status: 'completed',
+        sprint_number: 1,
+        team_id: 'team',
+        start_date: '2026-12-01',
+        end_date: '2026-12-15',
+        sprint_closed: true,
+      },
+    ]);
+    jest.mocked(dataService.getDashboardMembers).mockResolvedValueOnce(
+      new Map([
+        [
+          'sprint',
+          [
+            {
+              employeeId: 'coverage',
+              member: {
+                id: 'metric',
+                name: 'Ana',
+                total_final: 80,
+                rating: 'Bueno',
+              },
+            },
+            {
+              employeeId: 'another',
+              member: {
+                id: 'unrelated',
+                name: 'Ana',
+                total_final: 10,
+                rating: 'Bajo',
+              },
+            },
+            {
+              employeeId: 'project-engineer',
+              member: {
+                id: 'project-metric',
+                name: 'Eva',
+                total_final: 60,
+                rating: 'Moderado',
+              },
+            },
+          ],
+        ],
+      ]),
+    );
+    jest.mocked(dataService.getDashboardPersonnel).mockResolvedValueOnce({
+      totalMembers: 1,
+      metricPeople: new Map([
+        ['sprint', new Set(['coverage', 'project-engineer'])],
+      ]),
+    });
+    const operations = new OperationsService();
+    operationsService.calculateLastClosedSprintPerformance =
+      operations.calculateLastClosedSprintPerformance.bind(operations);
+    operationsService.calculateSprintPerformance =
+      operations.calculateSprintPerformance.bind(operations);
+    await expect(service.getDashboardData('team')).resolves.toMatchObject({
+      stats: { averagePerformance: 70 },
+      charts: { lineChart: { labels: ['sprint-1'], values: [70] } },
+    });
+  });
+
+  it('mantiene las lecturas de Inicio acotadas al agregar sprints históricos', async () => {
+    jest
+      .mocked(dataService.getTeam)
+      .mockResolvedValue({ id: 'team', name: 'Alfa' });
+    const sprints: Sprint[] = Array.from({ length: 24 }, (_, index) => ({
+      id: `id-${index}`,
+      code: `sprint-${index}`,
+      status: 'completed',
+      sprint_number: index,
+      team_id: 'team',
+      start_date: `2026-12-${String(index + 1).padStart(2, '0')}`,
+      end_date: '2026-12-25',
+      sprint_closed: true,
+    }));
+    // El sprint de mayor número queda fuera de los últimos ocho por fecha.
+    sprints[0].code = 'sprint-99';
+    const operations = new OperationsService();
+    operationsService.calculateLastClosedSprintPerformance =
+      operations.calculateLastClosedSprintPerformance.bind(operations);
+    operationsService.calculateSprintPerformance =
+      operations.calculateSprintPerformance.bind(operations);
+    const latest = sprints.slice(-8);
+    for (const history of [[sprints[0], ...latest], sprints]) {
+      jest.clearAllMocks();
+      jest.mocked(dataService.getSprintsByTeam).mockResolvedValueOnce(history);
+      jest.mocked(dataService.getDashboardMembers).mockResolvedValueOnce(
+        new Map(
+          history.map(({ id }) => [
+            id,
+            [
+              {
+                employeeId: 'eligible',
+                member: { id, name: 'Ana', total_final: 80, rating: 'Bueno' },
+              },
+            ],
+          ]),
+        ),
+      );
+      jest.mocked(dataService.getDashboardPersonnel).mockResolvedValueOnce({
+        totalMembers: 1,
+        metricPeople: new Map(
+          [sprints[0], ...latest].map(({ id }) => [id, new Set(['eligible'])]),
+        ),
+      });
+      const dashboard = await service.getDashboardData('team');
+      expect(dashboard?.sprints).toHaveLength(history.length);
+      expect(
+        dashboard?.sprints.every(({ members }) => members.length === 1),
+      ).toBe(true);
+      expect(dashboard?.stats.averagePerformance).toBe(80);
+      expect(dashboard?.charts.lineChart).toEqual({
+        labels: latest.map(({ code }) => code),
+        values: latest.map(() => 80),
+      });
+      expect(dataService.getDashboardMembers).toHaveBeenCalledTimes(1);
+      expect(dataService.getDashboardPersonnel).toHaveBeenCalledTimes(1);
+      expect(dataService.getDashboardPersonnel).toHaveBeenCalledWith(
+        'team',
+        [sprints[0], ...latest].map((s) => ({
+          id: s.id,
+          from: s.start_date,
+          to: s.end_date,
+        })),
+      );
+      expect(dataService.getEffectiveMembers).not.toHaveBeenCalled();
+      expect(dataService.getMembersBySprint).not.toHaveBeenCalled();
+    }
   });
 
   describe('getDashboardData operational status', () => {
@@ -101,17 +245,25 @@ describe('TeamsService', () => {
             status,
           })),
         );
-        jest.spyOn(dataService, 'getMembersBySprint').mockResolvedValue(
-          evaluated
-            ? [
-                {
-                  id: 'engineer',
-                  name: 'Ana',
-                  rating: 'Bueno',
-                  total_final: 80,
-                } as never,
-              ]
-            : [],
+        jest.mocked(dataService.getDashboardMembers).mockResolvedValueOnce(
+          new Map(
+            evaluated
+              ? states.map((_, index) => [
+                  `id-${index}`,
+                  [
+                    {
+                      employeeId: 'engineer',
+                      member: {
+                        id: 'engineer',
+                        name: 'Ana',
+                        rating: 'Bueno',
+                        total_final: 80,
+                      },
+                    },
+                  ],
+                ])
+              : [],
+          ),
         );
         operationsService.calculateLastClosedSprintPerformance = jest
           .fn()
@@ -385,9 +537,12 @@ describe('TeamsService', () => {
             }
           : null,
       );
-      jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([
+      jest.spyOn(dataService, 'getEffectiveMembers').mockResolvedValue([
         {
-          id: 'employee-id',
+          id: 'employee-code',
+          employeeId: 'employee-id',
+          kind: 'coverage',
+          evaluable: true,
           name: 'Ana Pérez',
           email: null,
           role: null,
@@ -417,7 +572,7 @@ describe('TeamsService', () => {
 
   it('rejects a sprint evaluation for someone outside the team', async () => {
     jest.spyOn(dataService, 'getSprint').mockResolvedValue(null);
-    jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([]);
+    jest.spyOn(dataService, 'getEffectiveMembers').mockResolvedValue([]);
     await expect(
       service.saveEvaluation({
         teamId: 'sgb-evolucion',

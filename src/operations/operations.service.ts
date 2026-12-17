@@ -1,53 +1,43 @@
 import { Injectable } from '@nestjs/common';
 import {
   DashboardSprint,
-  RotationHistory,
-  CurrentEngineer,
   PerformanceSummary,
   PerformanceTrend,
 } from '../supabase/interfaces/supabase-interface';
+
+export function lastPerformanceSprint<T extends DashboardSprint>(sprints: T[]) {
+  const sorted = [...sprints].sort(
+    (a, b) =>
+      parseInt(a.id.replace('sprint-', ''), 10) -
+      parseInt(b.id.replace('sprint-', ''), 10),
+  );
+  const latest = sorted.at(-1);
+  return !latest?.sprintClosed && sorted.length > 1 ? sorted.at(-2) : latest;
+}
+
+export function trendSprints<T extends DashboardSprint>(sprints: T[]) {
+  return [...sprints]
+    .sort(
+      (a, b) =>
+        new Date(a.startDate ?? 0).getTime() -
+        new Date(b.startDate ?? 0).getTime(),
+    )
+    .slice(-8);
+}
 
 @Injectable()
 export class OperationsService {
   calculateLastClosedSprintPerformance(
     sprints: DashboardSprint[],
-    historyData: RotationHistory[],
-    currentEngineers: CurrentEngineer[],
   ): PerformanceSummary | null {
-    if (!sprints?.length) return null;
-
-    const sortedSprints = [...sprints].sort((a, b) => {
-      const numA = parseInt(a.id.replace('sprint-', ''), 10);
-      const numB = parseInt(b.id.replace('sprint-', ''), 10);
-      return numA - numB;
-    });
-
-    const total = sortedSprints.length;
-
-    let sprintClosed = sortedSprints[total - 1];
-
-    if (!sprintClosed.sprintClosed && total > 1) {
-      sprintClosed = sortedSprints[total - 2];
-    }
+    const sprintClosed = lastPerformanceSprint(sprints ?? []);
+    if (!sprintClosed) return null;
 
     const members = sprintClosed.members ?? [];
 
-    const evaluatedMembers = members.filter((data) => {
-      if (data.rating === 'Arquitecto') return false;
-
-      const persona = currentEngineers.find((p) => p.name === data.name);
-      if (!persona) return false;
-
-      if (persona.replacementStartSprintId) {
-        const joinDate = this.getJoinDateFromHistory(historyData, persona.id);
-        const sprintCloseDate = this.toDate(sprintClosed.endDate);
-        if (joinDate && sprintCloseDate && joinDate > sprintCloseDate) {
-          return false;
-        }
-      }
-
-      return true;
-    });
+    const evaluatedMembers = members.filter(
+      (member) => member.rating !== 'Arquitecto',
+    );
 
     const average =
       evaluatedMembers.reduce(
@@ -66,26 +56,6 @@ export class OperationsService {
     };
   }
 
-  private getJoinDateFromHistory(
-    historyData: RotationHistory[],
-    personaId: string,
-  ): Date | null {
-    const history = historyData.find(
-      (h) =>
-        h.personnelId === personaId &&
-        h.type === 'cubriendo-vacaciones' &&
-        h.date,
-    );
-
-    return history?.date ? new Date(history.date) : null;
-  }
-
-  private toDate(value: boolean | string | Date | null): Date | null {
-    if (!value || typeof value === 'boolean') return null;
-
-    return value instanceof Date ? value : new Date(value);
-  }
-
   private rate(average: number): string {
     if (average >= 90) return '🌟 Rendimiento excelente';
     if (average >= 75) return '👍 Buen rendimiento';
@@ -95,39 +65,16 @@ export class OperationsService {
 
   calculateSprintPerformance(
     sprints: DashboardSprint[],
-    historyData: RotationHistory[],
-    currentEngineers: CurrentEngineer[],
   ): PerformanceTrend | null {
     if (!sprints?.length) return null;
 
-    const sortedSprints = [...sprints].sort(
-      (a, b) =>
-        new Date(a.startDate ?? 0).getTime() -
-        new Date(b.startDate ?? 0).getTime(),
-    );
-
-    const latestSprints = sortedSprints.slice(-8);
-
     const labels: string[] = [];
     const values: number[] = [];
-    for (const sprint of latestSprints) {
+    for (const sprint of trendSprints(sprints)) {
       const members = sprint.members ?? [];
-      const evaluatedMembers = members.filter((data) => {
-        if (data.rating === 'Arquitecto') return false;
-
-        const persona = currentEngineers.find((p) => p.name === data.name);
-        if (!persona) return false;
-
-        if (persona.replacementStartSprintId) {
-          const joinDate = this.getJoinDateFromHistory(historyData, persona.id);
-          const sprintCloseDate = this.toDate(sprint.endDate);
-          if (joinDate && sprintCloseDate && joinDate > sprintCloseDate) {
-            return false;
-          }
-        }
-
-        return true;
-      });
+      const evaluatedMembers = members.filter(
+        (member) => member.rating !== 'Arquitecto',
+      );
 
       const average =
         evaluatedMembers.reduce(

@@ -15,22 +15,40 @@ export async function resolveSprintId(
 ): Promise<string> {
   const value = String(reference).trim();
   if (uuid.safeParse(value).success) return value.toLowerCase();
+  return (await findListedSprint(api, teamId, reference)).id;
+}
 
-  const digits = /^(?:sprint-)?([0-9]+)$/i.exec(value)?.[1];
-  const number = Number(digits);
-  if (!Number.isSafeInteger(number) || number < 1) {
-    throw new Error('Indica el sprint como UUID, Sprint-N o N');
-  }
-  if (number > MAX_SPRINT_DISPLAY_NUMBER) {
-    throw new Error(
-      `El número de sprint debe estar entre 1 y ${MAX_SPRINT_DISPLAY_NUMBER}`,
-    );
+export async function findListedSprint(
+  api: InternalApi,
+  teamId: string,
+  reference: SprintReference,
+) {
+  const value = String(reference).trim();
+  const id = uuid.safeParse(value).success ? value.toLowerCase() : null;
+  const number = Number(/^(?:sprint-)?([0-9]+)$/i.exec(value)?.[1]);
+  if (!id) {
+    if (!Number.isSafeInteger(number) || number < 1) {
+      throw new Error('Indica el sprint como UUID, Sprint-N o N');
+    }
+    if (number > MAX_SPRINT_DISPLAY_NUMBER) {
+      throw new Error(
+        `El número de sprint debe estar entre 1 y ${MAX_SPRINT_DISPLAY_NUMBER}`,
+      );
+    }
   }
   // shortcut: la consulta hereda el límite de la lista de sprints; paginar cuando un equipo alcance ese límite.
-  const sprints = await api.get<{ id: string; displayNumber: number }[]>(
-    `/v2/teams/${encodeURIComponent(teamId)}/sprints`,
+  const sprints = await api.get<
+    {
+      id: string;
+      displayNumber: number;
+      startDate: string;
+      endDate: string;
+    }[]
+  >(`/v2/teams/${encodeURIComponent(teamId)}/sprints`);
+  const sprint = sprints.find((row) =>
+    id ? row.id === id : row.displayNumber === number,
   );
-  const sprint = sprints.find((row) => row.displayNumber === number);
-  if (!sprint) throw new Error(`No existe Sprint-${number} en este equipo`);
-  return sprint.id;
+  if (!sprint)
+    throw new Error(`No existe ${id ?? `Sprint-${number}`} en este equipo`);
+  return sprint;
 }

@@ -1,16 +1,18 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { CreateTeamDto } from './dto/create-team.dto';
-import { OperationsService } from '../operations/operations.service';
+import {
+  lastPerformanceSprint,
+  OperationsService,
+  trendSprints,
+} from '../operations/operations.service';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
 import {
   BarChartData,
   Team,
-  DashboardMember,
   DashboardSprintWithStatus,
   TeamDashboardData,
   TeamSprintResponse,
   SaveEvaluationRequest,
-  CurrentEngineer,
   MemberSummary,
   SprintStatus,
   OperationalSprintStatus,
@@ -95,23 +97,10 @@ export class TeamsService {
     const team = await this.supabaseDataService.getTeam(teamId);
     if (!team) return null;
 
-    const personnel = await this.supabaseDataService.getEmployeeByTeam(teamId);
-    const allowedRoles = ['Ingeniero de Software', 'Ingeniero de QA'];
-    const currentEngineers: CurrentEngineer[] = personnel
-      .filter((p) =>
-        allowedRoles.some((role) =>
-          p.role?.toLowerCase().includes(role.toLowerCase()),
-        ),
-      )
-      .map((p) => ({
-        id: p.id,
-        name: p.name ?? '',
-        replacementStartSprintId: p.replacementStartSprintId || null,
-        onVacation: p.onVacation ?? null,
-      }));
-
-    const historyData = await this.supabaseDataService.getRotationHistory();
-    const rawSprints = await this.supabaseDataService.getSprintsByTeam(teamId);
+    const [rawSprints, membersBySprint] = await Promise.all([
+      this.supabaseDataService.getSprintsByTeam(teamId),
+      this.supabaseDataService.getDashboardMembers(teamId),
+    ]);
 
     const statusLabels: Record<OperationalSprintStatus, SprintStatus> = {
       planned: 'Planificado',
@@ -119,53 +108,51 @@ export class TeamsService {
       completed: 'Completado',
       cancelled: 'Cancelado',
     };
-    const sprints: DashboardSprintWithStatus[] = await Promise.all(
-      rawSprints.map(async (s) => {
-        const members = await this.supabaseDataService.getMembersBySprint(
-          teamId,
-          s.code,
-        );
-        return {
-          id: s.code,
-          status: statusLabels[s.status],
-          startDate: s.start_date ?? null,
-          endDate: s.end_date ?? null,
-          sprintClosed: s.sprint_closed ?? null,
-          members: members.map(
-            (member): DashboardMember => ({
-              id: member.id,
-              name: member.name ?? '',
-              total1: member.total1,
-              total2: member.total2,
-              total3: member.total3,
-              total_final: member.total_final,
-              rating: member.rating,
-              comments: member.comments,
-            }),
-          ),
-        };
-      }),
-    );
+    const sprintRows = rawSprints.map((s) => {
+      const metrics = membersBySprint.get(s.id) ?? [];
+      const sprint = {
+        id: s.code,
+        status: statusLabels[s.status],
+        startDate: s.start_date ?? null,
+        endDate: s.end_date ?? null,
+        sprintClosed: s.sprint_closed ?? null,
+        members: metrics.map(({ member }) => member),
+      } satisfies DashboardSprintWithStatus;
+      return { id: s.id, sprint, metrics };
+    });
+    const sprints = sprintRows.map(({ sprint }) => sprint);
+    const lastSprint = lastPerformanceSprint(sprints);
+    const metricSprints = new Set(trendSprints(sprints));
+    if (lastSprint) metricSprints.add(lastSprint);
+    const { totalMembers, metricPeople } =
+      await this.supabaseDataService.getDashboardPersonnel(
+        teamId,
+        sprintRows.flatMap(({ id, sprint }) =>
+          metricSprints.has(sprint) &&
+          sprint.members.some((member) => member.rating !== 'Arquitecto')
+            ? [{ id, from: sprint.startDate, to: sprint.endDate }]
+            : [],
+        ),
+      );
+    const evaluatedSprints = sprintRows.map(({ id, sprint, metrics }) => ({
+      ...sprint,
+      members: metrics
+        .filter(({ employeeId }) => metricPeople.get(id)?.has(employeeId))
+        .map(({ member }) => member),
+    }));
 
     const sortedSprints = [...sprints].sort((a, b) => {
       const dateA = a.startDate ? new Date(a.startDate).getTime() : 0;
       const dateB = b.startDate ? new Date(b.startDate).getTime() : 0;
       return dateB - dateA;
     });
-
-    const dashboardSprints = sortedSprints;
     const lastPerformance =
       this.operacionesService.calculateLastClosedSprintPerformance(
-        sprints,
-        historyData,
-        currentEngineers,
+        evaluatedSprints,
       );
 
-    const trend = this.operacionesService.calculateSprintPerformance(
-      sprints,
-      historyData,
-      currentEngineers,
-    );
+    const trend =
+      this.operacionesService.calculateSprintPerformance(evaluatedSprints);
     let barChartData: BarChartData = {
       labels: [],
       datasets: [{ data: [] }],
@@ -196,12 +183,12 @@ export class TeamsService {
         name: team.name,
       },
       stats: {
-        totalMembers: personnel.length,
+        totalMembers,
         totalSprints: rawSprints.filter((s) => s.status === 'completed').length,
         averagePerformance: lastPerformance?.average ?? 0,
         ratedPerformance: lastPerformance?.rating ?? 'Sin datos',
       },
-      sprints: dashboardSprints,
+      sprints: sortedSprints,
       charts: {
         barChart: barChartData,
         lineChart: trend,
@@ -433,7 +420,11 @@ export class TeamsService {
     }
     const [sprint, members] = await Promise.all([
       this.supabaseDataService.getSprint(data.teamId!, data.sprintId!),
-      this.supabaseDataService.getEmployeeByTeam(data.teamId!),
+      this.supabaseDataService.getEffectiveMembers(
+        data.teamId!,
+        input.startDate,
+        input.endDate,
+      ),
     ]);
     const matchingMembers = members.filter(
       (member) =>
@@ -452,7 +443,7 @@ export class TeamsService {
     return this.supabaseDataService.saveEvaluation(
       {
         ...(data as SaveEvaluationRequest),
-        employeeId: matchingMembers[0].id,
+        employeeId: matchingMembers[0].employeeId,
       },
       sprint?.id ?? null,
     );

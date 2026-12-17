@@ -44,10 +44,10 @@ const organization = { findLedTeams } as unknown as OrganizationService;
 
 describe('MCP', () => {
   it.each([
-    ['Scrum Master', 6],
-    ['Arquitecto', 7],
-    ['Admin', 14],
-    ['Ingeniero de Software', 7],
+    ['Scrum Master', 7],
+    ['Arquitecto', 9],
+    ['Admin', 16],
+    ['Ingeniero de Software', 9],
   ])('tools/list de %s', async (role, count) => {
     const server = createServer(
       new InternalApi('http://unused', 'token', {
@@ -115,6 +115,17 @@ describe('MCP', () => {
       expect(tools.some((tool) => tool.name === 'crear_sprint')).toBe(
         role !== 'Scrum Master',
       );
+      expect(
+        tools.find(({ name }) => name === 'listar_coberturas')?.annotations,
+      ).toMatchObject({ readOnlyHint: true });
+      const planCoverage = tools.find(
+        ({ name }) => name === 'planificar_cobertura',
+      );
+      if (role === 'Scrum Master') expect(planCoverage).toBeUndefined();
+      else
+        expect(planCoverage?.annotations).toMatchObject({
+          readOnlyHint: false,
+        });
     } finally {
       await client.close();
       await server.close();

@@ -354,7 +354,7 @@ function planMember(
     }
     if (!member.pasa_definitivo) {
       row.avisos.push(
-        'Queda fuera del cambio. Registra la cobertura temporal en Rotación',
+        'Queda fuera del cambio. Usa planificar_cobertura para la cobertura temporal',
       );
       return;
     }
@@ -568,7 +568,7 @@ function planRoster(
       person?.onVacationOrCovering
     )
       row.avisos.push(
-        'Sigue en el equipo. Primero cierra las vacaciones o la cobertura en Rotación',
+        'Sigue en el equipo. Para cerrar la cobertura, el Arquitecto usa el cuadro de sprints y el Admin usa Rotación. Solo el Admin cierra vacaciones en Rotación.',
       );
     else if (
       !person ||

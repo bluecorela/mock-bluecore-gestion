@@ -15,6 +15,8 @@ function query(data: unknown[] = [], error: unknown = null) {
     in: jest.fn().mockReturnThis(),
     eq: jest.fn().mockReturnThis(),
     lte: jest.fn().mockReturnThis(),
+    gte: jest.fn().mockReturnThis(),
+    gt: jest.fn().mockReturnThis(),
     order: jest.fn().mockReturnThis(),
     or: jest.fn().mockReturnThis(),
     limit: jest.fn().mockReturnThis(),
@@ -47,7 +49,8 @@ describe('UserAdminRepository', () => {
       employee_roles: query([role]),
       team_memberships: query([membership]),
       employee_absences: query(),
-      team_rotation_events: query(),
+      current_absences: query(),
+      team_coverage_assignments: query(),
       sprint_user_stories: query(),
     };
     from = jest.fn((name: string) => tables[name]);
@@ -238,25 +241,20 @@ describe('UserAdminRepository', () => {
     expect(ctx.people.size).toBe(0);
   });
 
-  it('marca ausencias activas por employee_id', async () => {
-    tables.employee_absences = query([
-      { employee_id: 'p', replacement_employee_id: 'otra' },
-    ]);
+  it.each([
+    'current_absences',
+    'employee_absences',
+    'team_coverage_assignments',
+  ])('marca movimientos vigentes o futuros leídos de %s', async (table) => {
+    tables[table] = query([{ employee_id: 'p' }]);
     const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });
     expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(true);
-    expect(tables.employee_absences.eq).toHaveBeenCalledWith(
-      'status',
-      'active',
-    );
-    expect(tables.employee_absences.in).toHaveBeenCalledWith('employee_id', [
-      'p',
-    ]);
+    expect(tables[table].in).toHaveBeenCalledWith('employee_id', ['p']);
+    expect(from).not.toHaveBeenCalledWith('team_rotation_events');
   });
 
   it('lee coberturas y HU de origen incluso al planificar un equipo nuevo', async () => {
-    tables.employee_absences = query([
-      { employee_id: 'otra', replacement_employee_id: 'p' },
-    ]);
+    tables.team_coverage_assignments = query([{ employee_id: 'p' }]);
     tables.sprint_user_stories = query([
       { code: 'HU-8', assigned_employee_id: 'p', sprints: { team_id: 't' } },
     ]);
@@ -268,8 +266,9 @@ describe('UserAdminRepository', () => {
     const ana = ctx.people.get('ana@x.com');
     expect(ana?.onVacationOrCovering).toBe(true);
     expect(ana?.activeStoriesByTeam?.get('t')).toEqual(['HU-8']);
-    expect(tables.employee_absences.or).toHaveBeenCalledWith(
-      'employee_id.in.(p),replacement_employee_id.in.(p)',
+    expect(tables.team_coverage_assignments.is).toHaveBeenCalledWith(
+      'cancelled_at',
+      null,
     );
   });
 
@@ -310,45 +309,25 @@ describe('UserAdminRepository', () => {
     );
   });
 
-  it.each([
-    [
-      [
-        {
-          employee_id: 'p',
-          event_type: 'assignment',
-          to_team_id: 't',
-          from_team_id: 'pool',
-        },
-      ],
-      true,
-    ],
-    [
-      [
-        {
-          employee_id: 'p',
-          event_type: 'unassignment',
-          from_team_id: 't',
-          to_team_id: 'pool',
-        },
-        { employee_id: 'p', event_type: 'assignment', to_team_id: 't' },
-      ],
-      false,
-    ],
-    [
-      [{ employee_id: 'p', event_type: 'assignment', to_team_id: 'otro' }],
-      false,
-    ],
-  ])('resuelve cobertura vigente por equipo: %j', async (events, expected) => {
-    tables.team_rotation_events = query(events);
-    const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });
-    expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(expected);
-    expect(tables.team_rotation_events.in).toHaveBeenCalledWith('employee_id', [
-      'p',
-    ]);
-    expect(tables.team_rotation_events.lte).toHaveBeenCalledWith(
-      'effective_at',
-      expect.any(String),
-    );
+  it('usa el día de Panamá para ausencias futuras y coberturas abiertas', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-18T00:00:00Z'));
+    try {
+      const ctx = await repo.loadContext({
+        emails: ['ana@x.com'],
+        teamIds: [],
+      });
+      expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(false);
+      expect(tables.employee_absences.gt).toHaveBeenCalledWith(
+        'start_date',
+        '2026-12-17',
+      );
+      expect(tables.team_coverage_assignments.gte).toHaveBeenCalledWith(
+        'end_date',
+        '2026-12-17',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('busca solo correos ausentes en Auth paginado y normaliza sus cruces', async () => {

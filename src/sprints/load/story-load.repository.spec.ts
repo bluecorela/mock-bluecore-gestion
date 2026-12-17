@@ -96,7 +96,7 @@ describe('StoryLoadRepository', () => {
       // sprint_user_stories tiene dos FK a sprints (sprint_id y carried_from_sprint_id):
       // sin el hint PostgREST responde PGRST201 (embed ambiguo) y la API da 500.
       expect.stringContaining(
-        'sprints!sprint_user_stories_sprint_id_fkey!inner(id, name, team_id, status)',
+        'sprints!sprint_user_stories_sprint_id_fkey!inner(id, name, team_id, status, start_date, end_date)',
       ),
     );
     expect(query.filter).toHaveBeenCalledWith('code', 'in', '("HU-1")');
@@ -134,6 +134,7 @@ describe('StoryLoadRepository', () => {
 
   it.each([
     { details: 'ASSIGNEE_NOT_IN_TEAM' },
+    { details: 'ASSIGNEE_ON_VACATION' },
     { message: 'No se puede actualizar una HU finalizada (HU-7)' },
   ])('invalida la vista previa ante cambios concurrentes %j', async (error) => {
     rpc.mockResolvedValue({ error: { code: 'P0001', ...error } });

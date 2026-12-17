@@ -1,3 +1,4 @@
+import { readSprintPeople } from '../../coverages/coverage-reads';
 import { sprintExceptionFromSupabase } from '../sprint-error-codes';
 import { sprintErrorMessage } from '../sprint-error-message';
 import {
@@ -14,6 +15,49 @@ export type SprintItemTable =
   | 'sprint_user_stories'
   | 'sprint_bugs'
   | 'sprint_risks';
+
+const responsibleJoins = {
+  sprint_initiatives: '',
+  sprint_user_stories: ',assignee:employees!assigned_employee_id(full_name)',
+  sprint_bugs: ',responsible:employees!responsible_employee_id(full_name)',
+  sprint_risks: ',responsible:employees!responsible_employee_id(full_name)',
+};
+
+function itemColumns(table: SprintItemTable, includeStory = false) {
+  const story = includeStory
+    ? ',story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)'
+    : '';
+  return `*${responsibleJoins[table]}${story}`;
+}
+
+function mapResponsibleItem(
+  table: SprintItemTable,
+  row: unknown,
+  includeStory = false,
+) {
+  const mapped = includeStory ? mapSprintBug(row) : mapSprintItem(row);
+  if (table === 'sprint_user_stories') {
+    const assignee = mapped.assignee as
+      | { full_name: string }
+      | null
+      | undefined;
+    delete mapped.assignee;
+    mapped.assignedEmployeeName = assignee?.full_name ?? null;
+  }
+  if (table === 'sprint_bugs' || table === 'sprint_risks') {
+    const responsible = mapped.responsible as
+      | { full_name: string }
+      | null
+      | undefined;
+    delete mapped.responsible;
+    const manualName = table === 'sprint_risks' ? mapped.responsibleName : null;
+    mapped.responsibleEmployeeName = responsible?.full_name ?? null;
+    if (table === 'sprint_risks')
+      mapped.resolvedResponsibleName =
+        manualName || responsible?.full_name || null;
+  }
+  return mapped;
+}
 
 @Injectable()
 export class SprintItemsRepository {
@@ -34,16 +78,12 @@ export class SprintItemsRepository {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from(table)
-      .select(
-        table === 'sprint_bugs'
-          ? '*,story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)'
-          : '*',
-      )
+      .select(itemColumns(table, table === 'sprint_bugs'))
       .eq('sprint_id', sprintId)
       .order('created_at');
     if (error) this.fail(table, error);
     return (data ?? []).map((row) =>
-      table === 'sprint_bugs' ? mapSprintBug(row) : mapSprintItem(row),
+      mapResponsibleItem(table, row, table === 'sprint_bugs'),
     );
   }
 
@@ -62,10 +102,10 @@ export class SprintItemsRepository {
       .getV2Client()
       .from(table)
       .insert(input)
-      .select('*')
+      .select(itemColumns(table))
       .single();
     if (error) this.fail(table, error);
-    return mapSprintItem(data);
+    return mapResponsibleItem(table, data);
   }
 
   async createInitiative(
@@ -114,10 +154,10 @@ export class SprintItemsRepository {
       .update(input)
       .eq('id', itemId)
       .eq('sprint_id', sprintId)
-      .select('*')
+      .select(itemColumns(table))
       .maybeSingle();
     if (error) this.fail(table, error);
-    return data ? mapSprintItem(data) : null;
+    return data ? mapResponsibleItem(table, data) : null;
   }
 
   async remove(table: SprintItemTable, sprintId: string, itemId: string) {
@@ -168,7 +208,34 @@ export class SprintItemsRepository {
       });
     if (error) this.fail('sprint user story', error);
     if (!data) return null;
-    return mapSprintItem(data);
+    const item = mapResponsibleItem('sprint_user_stories', data);
+    if (typeof item.assignedEmployeeId === 'string') {
+      const employee = await this.supabaseClient
+        .getV2Client()
+        .from('employees')
+        .select('full_name')
+        .eq('id', item.assignedEmployeeId)
+        .maybeSingle();
+      if (employee.error) this.fail('responsable de la HU', employee.error);
+      item.assignedEmployeeName = employee.data?.full_name ?? null;
+    }
+    return item;
+  }
+
+  async findStoryAssignee(
+    teamId: string,
+    from: string,
+    to: string,
+    id: string,
+  ) {
+    const people = await readSprintPeople(
+      this.supabaseClient.getV2Client(),
+      teamId,
+      from,
+      to,
+      true,
+    );
+    return people.find((person) => person.id === id);
   }
 
   private fail(
@@ -178,9 +245,11 @@ export class SprintItemsRepository {
     const codedError = sprintExceptionFromSupabase(error);
     if (codedError) throw codedError;
     if (error.code === '40001') {
-      throw new ConflictException(
-        'Cambió el acceso al equipo. Reintenta la operación.',
-      );
+      throw new ConflictException({
+        code: '40001',
+        message: 'Cambió el acceso al equipo. Reintenta la operación.',
+        statusCode: 409,
+      });
     }
     // Respaldo eliminable cuando la nube tenga la migración 20261118.
     if (error.code === '23505') {

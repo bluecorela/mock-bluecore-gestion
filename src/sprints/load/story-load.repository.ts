@@ -1,3 +1,4 @@
+import { readSprintPeople } from '../../coverages/coverage-reads';
 import {
   sprintErrorException,
   sprintExceptionFromSupabase,
@@ -23,7 +24,7 @@ import { SupabaseClient } from '../../supabase/supabase.client';
 const sprintJoin = 'sprints!sprint_user_stories_sprint_id_fkey!inner';
 const storyColumns =
   'id, code, status, name, story_points, description, estimated_work_days, assigned_employee_id, external_source, external_key, sprint_id, assignee:employees!sprint_user_stories_assigned_employee_id_fkey(id,full_name,email)';
-const storyLookupColumns = `${storyColumns}, ${sprintJoin}(id, name, team_id, status)`;
+const storyLookupColumns = `${storyColumns}, ${sprintJoin}(id, name, team_id, status, start_date, end_date)`;
 
 interface StoryCodeMatch {
   id: string;
@@ -38,7 +39,14 @@ interface StoryCodeMatch {
   external_source: StoryLoadItemDto['externalSource'] | null;
   external_key: string | null;
   sprint_id: string;
-  sprints: { id: string; name: string; team_id: string; status: string };
+  sprints: {
+    id: string;
+    name: string;
+    team_id: string;
+    status: string;
+    start_date: string;
+    end_date: string;
+  };
 }
 export interface OpenStoryMatch extends StoryCodeMatch {
   sprints: StoryCodeMatch['sprints'] & { teams: { name: string } };
@@ -141,10 +149,24 @@ export class StoryLoadRepository {
     return matches;
   }
 
-  async findAssigneeMembers(teamId: string): Promise<AssigneeIdentity[]> {
-    return (await this.findMemberships(teamId)).map(({ employees }) =>
-      employeeIdentity(employees),
+  async findAssigneeMembers(
+    teamId: string,
+    from: string,
+    to: string,
+  ): Promise<AssigneeIdentity[]> {
+    const people = await readSprintPeople(
+      this.supabaseClient.getV2Client(),
+      teamId,
+      from,
+      to,
+      true,
     );
+    return people.map(({ id, name, email, onVacation }) => ({
+      id,
+      name,
+      email: email?.trim().toLowerCase() || null,
+      onVacation,
+    }));
   }
 
   async findAssigneeDirectory(): Promise<AssigneeCandidate[]> {
@@ -264,7 +286,7 @@ export class StoryLoadRepository {
       .getV2Client()
       .from('sprint_user_stories')
       .select(
-        `${storyColumns}, ${sprintJoin}(id, name, team_id, status, teams!sprints_team_id_fkey(name))`,
+        `${storyColumns}, ${sprintJoin}(id, name, team_id, status, start_date, end_date, teams!sprints_team_id_fkey(name))`,
       )
       .eq('code', code)
       .in('sprints.status', ['planned', 'in_progress']);
@@ -325,10 +347,19 @@ export function translateStoryLoadError(error: {
   // El responsable pudo salir del equipo entre la revalidación de la API y la RPC.
   if (
     error.code === 'P0001' &&
-    (error.details === 'ASSIGNEE_NOT_IN_TEAM' ||
+    (['ASSIGNEE_NOT_IN_TEAM', 'ASSIGNEE_ON_VACATION'].includes(
+      error.details ?? '',
+    ) ||
       error.message?.startsWith('No se puede actualizar una HU finalizada ('))
   )
     throw sprintErrorException('LOAD_PREVIEW_CHANGED');
+  if (error.code === '40001')
+    throw new ConflictException({
+      code: '40001',
+      message:
+        'La operación entró en conflicto con otro cambio. Reintenta la operación.',
+      statusCode: 409,
+    });
   const codedError = sprintExceptionFromSupabase(error);
   if (codedError) throw codedError;
   // Respaldo eliminable cuando la nube tenga la migración 20261118.
@@ -345,10 +376,6 @@ export function translateStoryLoadError(error: {
   }
   if (['22P02', '22003', '23502', '23503', '23514'].includes(error.code ?? ''))
     throw new BadRequestException('Los datos de la carga no son válidos');
-  if (error.code === '40001')
-    throw new ConflictException(
-      'La operación entró en conflicto con otro cambio. Reintenta la operación.',
-    );
   if (['40P01', '55P03'].includes(error.code ?? ''))
     throw new ConflictException(
       'Hay otra operación en curso sobre este sprint; inténtalo de nuevo',

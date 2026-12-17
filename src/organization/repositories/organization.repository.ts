@@ -1,3 +1,4 @@
+import { panamaDate } from '../../coverages/panama-date';
 import {
   BadRequestException,
   ConflictException,
@@ -236,12 +237,14 @@ export class OrganizationRepository {
 
   async findTeamsForEmployee(employeeId: string): Promise<Team[]> {
     const database = this.supabaseClient.getV2Client();
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
     const resolvedEmployeeId = await this.resolveEmployeeId(employeeId);
     if (!resolvedEmployeeId) return [];
     const [
       { data: memberships, error: membershipError },
       { data: projectMemberships, error: projectMembershipError },
+      coverageTeamIds,
     ] = await Promise.all([
       database
         .from('team_memberships')
@@ -257,6 +260,7 @@ export class OrganizationRepository {
         .eq('is_active', true)
         .lte('started_at', today)
         .or(`ended_at.is.null,ended_at.gte.${today}`),
+      this.findCoverageTeamIds(resolvedEmployeeId, panamaDate(now)),
     ]);
     if (membershipError)
       this.throwDatabaseError('team memberships', membershipError);
@@ -285,6 +289,7 @@ export class OrganizationRepository {
       ...new Set([
         ...(memberships ?? []).map((row) => row.team_id),
         ...projectTeamIds,
+        ...coverageTeamIds,
       ]),
     ];
     if (!teamIds.length) return [];
@@ -302,12 +307,14 @@ export class OrganizationRepository {
 
   async isEmployeeInTeam(employeeId: string, teamId: string): Promise<boolean> {
     const database = this.supabaseClient.getV2Client();
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
     const resolvedEmployeeId = await this.resolveEmployeeId(employeeId);
     if (!resolvedEmployeeId) return false;
     const [
       { data: teamMemberships, error: teamError },
       { data: projectMemberships, error: projectError },
+      coverageTeamIds,
     ] = await Promise.all([
       database
         .from('team_memberships')
@@ -326,11 +333,12 @@ export class OrganizationRepository {
         .eq('is_active', true)
         .lte('started_at', today)
         .or(`ended_at.is.null,ended_at.gte.${today}`),
+      this.findCoverageTeamIds(resolvedEmployeeId, panamaDate(now), teamId),
     ]);
     if (teamError) this.throwDatabaseError('team memberships', teamError);
     if (projectError)
       this.throwDatabaseError('team project memberships', projectError);
-    if (teamMemberships?.length) return true;
+    if (teamMemberships?.length || coverageTeamIds.length) return true;
 
     const projectIds = (projectMemberships ?? []).map(
       (row) => row.team_project_id,
@@ -351,6 +359,28 @@ export class OrganizationRepository {
     if (assignmentError)
       this.throwDatabaseError('team project assignments', assignmentError);
     return Boolean(assignments?.length);
+  }
+
+  private async findCoverageTeamIds(
+    employeeId: string,
+    today: string,
+    teamId?: string,
+  ) {
+    const query = this.supabaseClient
+      .getV2Client()
+      .from('team_coverage_assignments')
+      .select('team_id,teams!inner(status,deleted_at,code)')
+      .eq('employee_id', employeeId)
+      .eq('teams.status', 'active')
+      .is('teams.deleted_at', null)
+      .neq('teams.code', POOL_TEAM_CODE)
+      .is('cancelled_at', null)
+      .lte('start_date', today)
+      .gte('end_date', today);
+    if (teamId) query.eq('team_id', teamId);
+    const { data, error } = await query;
+    if (error) this.throwDatabaseError('coberturas', error);
+    return (data ?? []).map((row) => row.team_id as string);
   }
 
   private async resolveEmployeeId(identifier: string): Promise<string | null> {

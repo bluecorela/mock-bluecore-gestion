@@ -113,6 +113,22 @@ describe('SupabaseDataService: evaluación por número visible', () => {
     });
   });
 
+  it.each(['MEMBER_NOT_FOUND', 'MEMBER_ON_VACATION'])(
+    'pide recargar si cambió la elegibilidad (%s)',
+    async (code) => {
+      rpc.mockResolvedValue({ error: { code: 'P0001', details: code } });
+      await expect(
+        service.saveEvaluation(evaluation, null),
+      ).rejects.toMatchObject({
+        response: {
+          statusCode: 409,
+          code,
+          message: expect.stringContaining('Recarga'),
+        },
+      });
+    },
+  );
+
   it('rechaza la N fuera del límite antes de llamar a la RPC', async () => {
     await expect(
       service.saveEvaluation(
@@ -143,10 +159,41 @@ describe('SupabaseDataService: evaluación por número visible', () => {
 
     beforeEach(() => {
       jest.spyOn(service, 'getMembersBySprint').mockResolvedValue([]);
-      jest.spyOn(service, 'getEmployeeByTeam').mockResolvedValue([]);
+      jest.spyOn(service, 'getEffectiveMembers').mockResolvedValue([]);
     });
 
     afterEach(() => jest.restoreAllMocks());
+
+    it('devuelve pendientes por el período del sprint y por UUID de empleado', async () => {
+      jest.spyOn(service, 'getSprintsByTeam').mockResolvedValue([firstSprint]);
+      jest
+        .spyOn(service, 'getMembersBySprint')
+        .mockResolvedValue([
+          { id: 'metric', employeeId: 'done', name: 'Ana' } as never,
+        ]);
+      jest.spyOn(service, 'getEffectiveMembers').mockResolvedValue([
+        { employeeId: 'done', evaluable: true, name: 'Ana' },
+        {
+          employeeId: 'replacement',
+          evaluable: true,
+          name: 'Ana',
+          role: 'Arquitecto',
+          onVacation: false,
+          kind: 'coverage',
+        },
+        { employeeId: 'architect', evaluable: false, name: 'Bea' },
+      ] as never);
+      await expect(
+        service.getSprintEvaluationStatus('equipo'),
+      ).resolves.toMatchObject({
+        teamMembers: [{ name: 'Ana', role: 'Arquitecto' }],
+      });
+      expect(service.getEffectiveMembers).toHaveBeenCalledWith(
+        'equipo',
+        firstSprint.start_date,
+        firstSprint.end_date,
+      );
+    });
 
     it('prioriza el sprint en curso sobre los planificados', async () => {
       jest
@@ -515,4 +562,239 @@ describe('SupabaseDataService: identidad del empleado', () => {
       ]);
     },
   );
+});
+
+describe('Personal de Inicio', () => {
+  it('incluye ingenieros vinculados solo por proyecto y reemplazos por fecha sin consultas por sprint', async () => {
+    const team = { id: 'team-id', code: 'team', name: 'Alfa' };
+    const rows: Record<string, unknown[]> = {
+      employees: ['engineer', 'holder', 'replacement', 'project-engineer'].map(
+        (id) => ({
+          id,
+          full_name: id,
+          status: 'active',
+        }),
+      ),
+      team_memberships: ['engineer', 'holder'].map((employee_id) => ({
+        employee_id,
+        team_id: team.id,
+      })),
+      team_projects: [{ id: 'assignment' }],
+      team_project_memberships: [
+        { employee_id: 'project-engineer' },
+        { employee_id: 'engineer' },
+      ],
+      team_effective_members: [
+        {
+          employee_id: 'replacement',
+          start_date: '2026-12-04',
+          end_date: '2026-12-05',
+        },
+      ],
+      employee_absences: [
+        {
+          employee_id: 'holder',
+          start_date: '2026-12-01',
+          end_date: '2026-12-03',
+        },
+        {
+          employee_id: 'engineer',
+          start_date: '2026-12-02',
+          end_date: '2026-12-04',
+        },
+        {
+          employee_id: 'holder',
+          start_date: '2026-12-04',
+          end_date: '2026-12-10',
+        },
+      ],
+      employee_roles: [
+        { employee_id: 'engineer', role_id: 'qa' },
+        { employee_id: 'holder', role_id: 'qa' },
+        { employee_id: 'replacement', role_id: 'architect' },
+        { employee_id: 'project-engineer', role_id: 'qa' },
+      ],
+      roles: [
+        { id: 'qa', code: 'QA_ENGINEER' },
+        { id: 'architect', code: 'ARCHITECT' },
+      ],
+      teams: [team],
+    };
+    const from = jest.fn((table: string) => {
+      let data = rows[table] ?? [];
+      const query = {
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        in: (column: string, ids: string[]) => {
+          if (table === 'employees' && column === 'id')
+            data = data.filter((row) =>
+              ids.includes((row as { id: string }).id),
+            );
+          return query;
+        },
+        is: jest.fn().mockReturnThis(),
+        order: jest.fn().mockReturnThis(),
+        neq: jest.fn().mockReturnThis(),
+        lte: jest.fn().mockReturnThis(),
+        gte: jest.fn().mockReturnThis(),
+        limit: jest.fn().mockReturnThis(),
+        maybeSingle: jest.fn().mockResolvedValue({ data: team, error: null }),
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({ data, error: null }).then(resolve),
+      };
+      return query;
+    });
+    const rpc = jest.fn();
+    const module = await Test.createTestingModule({
+      providers: [
+        SupabaseDataService,
+        {
+          provide: SupabaseClient,
+          useValue: { getV2Client: () => ({ from, rpc }) },
+        },
+        { provide: OrganizationRepository, useValue: {} },
+        { provide: TeamDirectoryRepository, useValue: {} },
+        { provide: NavigationRepository, useValue: {} },
+      ],
+    }).compile();
+    await expect(
+      module.get(SupabaseDataService).getDashboardPersonnel('team', [
+        { id: 'first', from: '2026-12-01', to: '2026-12-05' },
+        { id: 'second', from: '2026-12-06', to: '2026-12-10' },
+        { id: 'without-dates', from: null, to: null },
+      ]),
+    ).resolves.toEqual({
+      totalMembers: 3,
+      metricPeople: new Map([
+        ['first', new Set(['engineer', 'project-engineer', 'replacement'])],
+        ['second', new Set(['engineer', 'project-engineer'])],
+        ['without-dates', new Set(['engineer', 'holder', 'project-engineer'])],
+      ]),
+    });
+    expect(rpc).not.toHaveBeenCalled();
+    for (const table of [
+      'team_project_memberships',
+      'team_effective_members',
+      'employee_absences',
+      'employees',
+      'employee_roles',
+      'current_absences',
+      'roles',
+    ]) {
+      expect(from.mock.calls.filter(([name]) => name === table)).toHaveLength(
+        1,
+      );
+    }
+  });
+});
+
+describe('Historial de Rotación', () => {
+  it('conserva eventos antiguos y une las vacaciones nuevas y coberturas sin duplicar', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-18T12:00:00Z'));
+    try {
+      const legacy = {
+        id: 'ev',
+        employee_id: 'ana',
+        event_type: 'vacation_start',
+        from_team_id: 'team',
+        to_team_id: 'pool',
+        effective_at: '2026-12-01T12:00:00Z',
+      };
+      const source: Record<string, unknown[]> = {
+        team_rotation_events: [legacy],
+        employee_absences: [
+          {
+            id: 'old',
+            employee_id: 'ana',
+            team_id: 'team',
+            start_date: '2026-12-01',
+            end_date: '2026-12-05',
+            status: 'completed',
+          },
+          {
+            id: 'old-without-team',
+            employee_id: 'ana',
+            team_id: null,
+            start_date: '2026-12-01',
+            end_date: '2026-12-05',
+            status: 'completed',
+          },
+          {
+            id: 'other-team',
+            employee_id: 'ana',
+            team_id: 'other',
+            start_date: '2026-12-01',
+            end_date: '2026-12-05',
+            status: 'completed',
+          },
+          {
+            id: 'new',
+            employee_id: 'ana',
+            team_id: 'team',
+            start_date: '2026-12-17',
+            end_date: '2026-12-19',
+            status: 'planned',
+          },
+        ],
+        team_coverage_assignments: [
+          {
+            id: 'c',
+            employee_id: 'bea',
+            team_id: 'team',
+            start_date: '2026-12-16',
+            end_date: '2026-12-17',
+            cancelled_at: null,
+          },
+        ],
+        employees: [
+          { id: 'ana', full_name: 'Ana' },
+          { id: 'bea', full_name: 'Bea' },
+        ],
+        teams: [
+          { id: 'team', code: 'alfa', name: 'Alfa' },
+          { id: 'pool', code: 'pool', name: 'Pool' },
+        ],
+      };
+      const from = (table: string) => ({
+        select: jest.fn().mockReturnThis(),
+        order: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        not: jest.fn().mockReturnThis(),
+        in: jest.fn().mockReturnThis(),
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({ data: source[table], error: null }).then(resolve),
+      });
+      const module = await Test.createTestingModule({
+        providers: [
+          SupabaseDataService,
+          {
+            provide: SupabaseClient,
+            useValue: { getV2Client: () => ({ from }) },
+          },
+          { provide: OrganizationRepository, useValue: {} },
+          { provide: TeamDirectoryRepository, useValue: {} },
+          { provide: NavigationRepository, useValue: {} },
+        ],
+      }).compile();
+      const history = await module
+        .get(SupabaseDataService)
+        .getRotationHistory();
+      expect(history.map(({ id, type }) => [id, type])).toEqual([
+        ['absence:new', 'vacaciones'],
+        ['coverage:c:end', 'fin-cobertura-vacaciones'],
+        ['coverage:c', 'cubriendo-vacaciones'],
+        ['absence:other-team:end', 'reintegracion'],
+        ['ev', 'vacaciones'],
+        ['absence:other-team', 'vacaciones'],
+      ]);
+      expect(history[1]).toMatchObject({
+        personnelId: 'bea',
+        fromTeam: 'alfa',
+        name: 'Bea',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

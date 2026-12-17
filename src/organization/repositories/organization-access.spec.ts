@@ -58,6 +58,76 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
       'active',
       'pool-de-vacaciones',
     ],
+    [
+      null,
+      'completed',
+      false,
+      null,
+      false,
+      null,
+      'active',
+      'team-code',
+      '2026-11-14',
+      '2026-11-13T04:59:59Z',
+      '2026-11-13',
+      false,
+    ],
+    [
+      null,
+      'completed',
+      true,
+      null,
+      false,
+      null,
+      'active',
+      'team-code',
+      '2026-11-14',
+      '2026-11-13T05:00:00Z',
+      '2026-11-13',
+      true,
+    ],
+    [
+      null,
+      'completed',
+      true,
+      null,
+      false,
+      null,
+      'active',
+      'team-code',
+      '2026-11-14',
+      '2026-11-14T00:00:00Z',
+      '2026-11-13',
+      true,
+    ],
+    [
+      null,
+      'completed',
+      false,
+      null,
+      false,
+      null,
+      'active',
+      'team-code',
+      '2026-11-14',
+      '2026-11-14T05:00:00Z',
+      '2026-11-13',
+      false,
+    ],
+    [
+      null,
+      'completed',
+      true,
+      null,
+      false,
+      'ARCHITECT',
+      'active',
+      'team-code',
+      '2026-11-14',
+      '2026-11-14T00:00:00Z',
+      '2026-11-13',
+      true,
+    ],
   ])(
     'asignación %s, proyecto %s, acceso %s, fin %s, activa %s, rol %s, empleado %s, equipo %s, inicio directo %s',
     async (
@@ -70,10 +140,25 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
       employeeStatus,
       code = 'team-code',
       directStart = '2026-11-13',
+      instant = '2026-11-13T12:00:00Z',
+      coverageEnd: string | null = null,
+      expectCoverage = false,
     ) => {
-      jest.useFakeTimers().setSystemTime(new Date('2026-11-13T12:00:00Z'));
+      jest.useFakeTimers().setSystemTime(new Date(instant));
       const employeeId = '11111111-1111-4111-8111-111111111111';
       const source: Record<string, Record<string, unknown>[]> = {
+        team_coverage_assignments: coverageEnd
+          ? [
+              {
+                employee_id: employeeId,
+                team_id: 'team',
+                cancelled_at: null,
+                start_date: '2026-11-13',
+                end_date: coverageEnd,
+                teams: { code, status: 'active', deleted_at: null },
+              },
+            ]
+          : [],
         employees: [
           { id: employeeId, status: employeeStatus, deleted_at: null },
         ],
@@ -153,6 +238,10 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
               rows = rows.filter((row) => String(at(row, key)) <= value);
               return query;
             },
+            gte: (key: string, value: string) => {
+              rows = rows.filter((row) => String(at(row, key)) >= value);
+              return query;
+            },
             or: (expression: string) => {
               const date = expression.split('ended_at.gte.')[1];
               rows = rows.filter(
@@ -199,6 +288,18 @@ describe('Acceso por proyectos abiertos y liderazgo vigente', () => {
       await expect(
         repository.isEmployeeInTeam(employeeId, 'team'),
       ).resolves.toBe(allowed);
+      if (coverageEnd) {
+        const active = source.team_coverage_assignments[0];
+        active.cancelled_at = instant;
+        await expect(
+          repository.isEmployeeInTeam(employeeId, 'team'),
+        ).resolves.toBe(Boolean(directRole));
+        active.cancelled_at = null;
+        if (expectCoverage && !directRole)
+          await expect(
+            repository.findActiveTeamMemberIds('team'),
+          ).resolves.toEqual([]);
+      }
       const teams = await repository.findTeamsForEmployee(employeeId);
       expect(teams.map((team) => team.id)).toEqual(allowed ? ['team'] : []);
       const module = await Test.createTestingModule({

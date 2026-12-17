@@ -1,3 +1,4 @@
+import { panamaDate } from '../../coverages/panama-date';
 import { z } from 'zod';
 import { aHistoriaApi, ESTADOS, type Historia } from '../labels';
 
@@ -53,12 +54,6 @@ export function translateStoryStatus(value: string) {
 
 const date = z.iso.date();
 const timestamp = z.iso.datetime({ offset: true });
-const panama = new Intl.DateTimeFormat('en-CA', {
-  timeZone: 'America/Panama',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-});
 const dayMs = 86_400_000;
 
 function parseDate(value: string) {
@@ -66,15 +61,7 @@ function parseDate(value: string) {
   if (!timestamp.safeParse(value).success) return;
   const instant = Date.parse(value);
   if (!Number.isFinite(instant)) return;
-  const parts = Object.fromEntries(
-    panama.formatToParts(instant).map(({ type, value }) => [type, value]),
-  );
-  return {
-    instant,
-    day:
-      Date.parse(`${parts.year.padStart(4, '0')}-${parts.month}-${parts.day}`) /
-      dayMs,
-  };
+  return { instant, day: Date.parse(panamaDate(instant)) / dayMs };
 }
 
 export function weekdaysInclusive(start: number, end: number) {

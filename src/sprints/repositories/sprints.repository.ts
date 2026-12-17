@@ -1,4 +1,8 @@
 import {
+  readCoverageWarnings,
+  readSprintPeople,
+} from '../../coverages/coverage-reads';
+import {
   sprintErrorException,
   sprintExceptionFromSupabase,
 } from '../sprint-error-codes';
@@ -167,6 +171,31 @@ export class SprintsRepository {
         p_initiative_id: initiativeId,
       });
     if (error) this.fail('iniciativa del equipo', error);
+  }
+
+  async findAssignableEmployees(teamId: string, from: string, to: string) {
+    const people = await readSprintPeople(
+      this.supabaseClient.getV2Client(),
+      teamId,
+      from,
+      to,
+      true,
+    );
+    return people.map(({ id, name, kind, coverageUntil, onVacation }) => ({
+      id,
+      name,
+      kind,
+      coverageUntil,
+      onVacation,
+    }));
+  }
+
+  findCoverageWarnings(teamId: string, sprintId: string) {
+    return readCoverageWarnings(
+      this.supabaseClient.getV2Client(),
+      [teamId],
+      sprintId,
+    );
   }
 
   async findDashboard(teamId: string, sprintId: string) {

@@ -16,6 +16,7 @@ import { AuthModule } from './auth/auth.module';
 import { AppCheckGuard } from './auth/app-check.guard';
 import { PortalAccessGuard } from './auth/portal-access.guard';
 import { OrganizationModule } from './organization/organization.module';
+import { CoveragesModule } from './coverages/coverages.module';
 import { WeeklyDashboardModule } from './weekly-dashboard/weekly-dashboard.module';
 import { SprintsModule } from './sprints/sprints.module';
 import {
@@ -57,6 +58,7 @@ import { UserAdminModule } from './user-admin/user-admin.module';
     SupabaseModule,
     AuthModule,
     OrganizationModule,
+    CoveragesModule,
     WeeklyDashboardModule,
     SprintsModule,
     HealthModule,

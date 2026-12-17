@@ -188,13 +188,19 @@ describe('SprintItemsRepository con códigos duplicados', () => {
       'create',
       { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
       400,
-      'El responsable debe ser integrante activo o líder vigente del equipo',
+      'El responsable debe ser integrante activo, líder vigente o cubrir al equipo durante el sprint',
     ],
     [
       'update',
       { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
       400,
-      'El responsable debe ser integrante activo o líder vigente del equipo',
+      'El responsable debe ser integrante activo, líder vigente o cubrir al equipo durante el sprint',
+    ],
+    [
+      'create',
+      { code: 'P0001', details: 'ASSIGNEE_ON_VACATION' },
+      409,
+      'La persona está de vacaciones durante todo el sprint',
     ],
     [
       'update',
@@ -299,13 +305,58 @@ describe('SprintItemsRepository lista bugs con su HU', () => {
     }).compile();
     const repository = module.get(SprintItemsRepository);
     expect(await repository.findAll('sprint_bugs', 'source')).toEqual([
-      { id: 'bug', storyId, story },
+      { id: 'bug', storyId, story, responsibleEmployeeName: null },
     ]);
     expect(query.select).toHaveBeenCalledWith(
-      '*,story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)',
+      '*,responsible:employees!responsible_employee_id(full_name),story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)',
     );
     expect(query.eq.mock.calls).toEqual([['sprint_id', 'source']]);
     await repository.findAll('sprint_user_stories', 'source');
-    expect(query.select).toHaveBeenLastCalledWith('*');
+    expect(query.select).toHaveBeenLastCalledWith(
+      '*,assignee:employees!assigned_employee_id(full_name)',
+    );
   });
+});
+
+describe('Nombres de responsables', () => {
+  it.each([
+    [
+      'sprint_user_stories',
+      { assignee: { full_name: 'Ana' } },
+      { assignedEmployeeName: 'Ana' },
+    ],
+    [
+      'sprint_bugs',
+      { responsible: { full_name: 'Ana' } },
+      { responsibleEmployeeName: 'Ana' },
+    ],
+    [
+      'sprint_risks',
+      {
+        responsible: { full_name: 'Ana' },
+        responsible_name: 'Soporte externo',
+      },
+      {
+        responsibleName: 'Soporte externo',
+        responsibleEmployeeName: 'Ana',
+        resolvedResponsibleName: 'Soporte externo',
+      },
+    ],
+  ] as const)(
+    'devuelve nombres sin consultar integrantes para %s',
+    async (table, data, expected) => {
+      const from = jest.fn(() => ({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        order: jest.fn().mockResolvedValue({ data: [data], error: null }),
+      }));
+      const repo = new SprintItemsRepository({
+        getV2Client: () => ({ from }),
+      } as unknown as SupabaseClient);
+      expect(await repo.findAll(table, 'sprint')).toEqual([
+        expect.objectContaining(expected),
+      ]);
+      expect(from.mock.calls).toEqual([[table]]);
+    },
+  );
 });

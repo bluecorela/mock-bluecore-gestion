@@ -159,9 +159,7 @@ describe('planCreate', () => {
     expect(POOL_TEAM_CODE).toBe('pool-de-vacaciones');
     expect(
       planCreate([{ ...create, equipo_id: POOL }], ctx)[0].errors,
-    ).toContain(
-      'No se puede dar de alta en el pool de vacaciones; usa Rotación en la web',
-    );
+    ).toContainEqual(expect.stringContaining('el Admin usa Rotación'));
   });
   it('rechaza designar QA como líder', () =>
     expect(
@@ -385,16 +383,14 @@ describe('planMove', () => {
   });
   it('rechaza vacaciones o cobertura', () => {
     ana.onVacationOrCovering = true;
-    expect(planMove(move, ctx).errors).toContain(
-      'Tiene vacaciones activas o está cubriendo; usa Rotación en la web',
+    expect(planMove(move, ctx).errors).toContainEqual(
+      expect.stringContaining('el Arquitecto usa el cuadro de sprints'),
     );
   });
   it('rechaza destino pool por code', () =>
     expect(
       planMove({ ...move, equipo_destino_id: POOL }, ctx).errors,
-    ).toContain(
-      'No se puede mover al pool de vacaciones; usa Rotación en la web',
-    ));
+    ).toContainEqual(expect.stringContaining('usa planificar_cobertura')));
   it('rechaza mover a un líder del origen', () => {
     currentLeader();
     expect(planMove(move, ctx).errors).toContain(

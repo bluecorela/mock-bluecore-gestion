@@ -1,3 +1,4 @@
+import { panamaDate } from '../coverages/panama-date';
 import {
   BadRequestException,
   Injectable,
@@ -31,16 +32,6 @@ interface MembershipRow {
   employee_id: string;
   team_id: string;
   teams: { id: string; name: string };
-}
-interface AbsenceRow {
-  employee_id: string;
-  replacement_employee_id?: string | null;
-}
-interface EventRow {
-  employee_id: string;
-  event_type: string;
-  from_team_id: string | null;
-  to_team_id: string | null;
 }
 interface TeamRow {
   id: string;
@@ -109,9 +100,8 @@ export class UserAdminRepository {
       .filter((row) => emails.includes(normalizeEmail(row.email)));
     const { persons } = await this.loadPeople(
       employees,
-      !input.forRoleChange,
+      true,
       input.forRoleChange || input.forTeamPlan,
-      input.forTeamPlan,
     );
     const peopleById = new Map(persons.map((person) => [person.id, person]));
     if (
@@ -292,7 +282,6 @@ export class UserAdminRepository {
     employees: EmployeeRow[],
     withMovements = true,
     forRoleChange = false,
-    includeReplacementAbsences = false,
   ) {
     if (!employees.length)
       return { persons: [] as Person[], memberships: [] as MembershipRow[] };
@@ -327,30 +316,35 @@ export class UserAdminRepository {
       membershipResult,
       'membresías',
     );
-    let absences: AbsenceRow[] = [];
-    let events: EventRow[] = [];
+    const unavailable = new Set<string>();
     if (withMovements) {
-      const absenceQuery = database
-        .from('employee_absences')
-        .select('employee_id,replacement_employee_id')
-        .eq('status', 'active');
-      const [absenceResult, eventResult] = await Promise.all([
-        includeReplacementAbsences
-          ? absenceQuery.or(
-              `employee_id.in.(${ids.join(',')}),replacement_employee_id.in.(${ids.join(',')})`,
-            )
-          : absenceQuery.in('employee_id', ids),
+      const panama = panamaDate();
+      const [current, future, coverages] = await Promise.all([
         database
-          .from('team_rotation_events')
-          .select('employee_id,event_type,from_team_id,to_team_id')
+          .from('current_absences')
+          .select('employee_id')
+          .in('employee_id', ids),
+        database
+          .from('employee_absences')
+          .select('employee_id')
           .in('employee_id', ids)
-          .in('event_type', ['assignment', 'unassignment'])
-          .lte('effective_at', new Date().toISOString())
-          .order('effective_at', { ascending: false })
-          .order('id', { ascending: false }),
+          .in('status', ['planned', 'active'])
+          .gt('start_date', panama)
+          .not('end_date', 'is', null),
+        database
+          .from('team_coverage_assignments')
+          .select('employee_id')
+          .in('employee_id', ids)
+          .is('cancelled_at', null)
+          .gte('end_date', panama),
       ]);
-      absences = this.rows<AbsenceRow>(absenceResult, 'ausencias');
-      events = this.rows<EventRow>(eventResult, 'coberturas');
+      for (const result of [current, future, coverages]) {
+        for (const row of this.rows<{ employee_id: string }>(
+          result,
+          'ausencias y coberturas',
+        ))
+          unavailable.add(row.employee_id);
+      }
     }
     const persons: Person[] = employees.map((employee) => {
       const assignments = roles.filter(
@@ -370,17 +364,6 @@ export class UserAdminRepository {
             .map((row) => row.team_id),
         ),
       ];
-      const latestByTeam = new Map<string, string>();
-      for (const event of events.filter(
-        (row) => row.employee_id === employee.id,
-      )) {
-        const teamId =
-          event.event_type === 'assignment'
-            ? event.to_team_id
-            : event.from_team_id;
-        if (teamId && !latestByTeam.has(teamId))
-          latestByTeam.set(teamId, event.event_type);
-      }
       return {
         id: employee.id,
         name: employee.full_name,
@@ -397,12 +380,7 @@ export class UserAdminRepository {
         teamIds,
         authOnly: false,
         inactive: employee.status !== undefined && employee.status !== 'active',
-        onVacationOrCovering:
-          absences.some(
-            (row) =>
-              row.employee_id === employee.id ||
-              row.replacement_employee_id === employee.id,
-          ) || teamIds.some((id) => latestByTeam.get(id) === 'assignment'),
+        onVacationOrCovering: unavailable.has(employee.id),
       };
     });
     return { persons, memberships };

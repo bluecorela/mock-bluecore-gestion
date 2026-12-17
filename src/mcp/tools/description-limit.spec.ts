@@ -1,3 +1,4 @@
+import { coverageDescriptions } from './coverage-tools';
 import { teamDescriptions } from './team-tools';
 import { userDescriptions } from './user-tools';
 import { writeDescriptions, writeSchemas } from './write-tools';
@@ -29,6 +30,7 @@ it.each([5000, 5001])('valida el límite de descripción: %i', (length) => {
 
 it('limita las descripciones de escritura a 1024 caracteres', () => {
   for (const description of Object.values({
+    ...coverageDescriptions,
     ...userDescriptions,
     ...teamDescriptions,
     ...writeDescriptions,

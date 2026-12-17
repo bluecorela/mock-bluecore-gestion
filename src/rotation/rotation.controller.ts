@@ -1,10 +1,13 @@
-import { Controller, Get, Post, Body, UseGuards } from '@nestjs/common';
-import { RotationService } from './rotation.service';
 import {
-  RotatePersonnelDto,
-  VacationDto,
-  ReintegrateDto,
-} from './dto/rotation.dto';
+  Controller,
+  Get,
+  GoneException,
+  Post,
+  Body,
+  UseGuards,
+} from '@nestjs/common';
+import { RotationService } from './rotation.service';
+import { RotatePersonnelDto } from './dto/rotation.dto';
 import {
   ApiTags,
   ApiOperation,
@@ -42,22 +45,20 @@ export class RotationController {
   }
 
   @Post('vacation')
-  @ApiOperation({ summary: 'Enviar personal a vacaciones' })
-  @ApiResponse({ status: 200, description: 'Enviado a vacaciones' })
-  async onVacation(
-    @Body() data: VacationDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.rotationService.sendOnVacation(data, user.supabaseUserId);
+  @ApiOperation({ summary: 'Ruta retirada', deprecated: true })
+  @ApiResponse({ status: 410 })
+  onVacation() {
+    throw new GoneException(
+      'Registra las vacaciones desde la sección de Coberturas.',
+    );
   }
 
   @Post('reintegrate')
-  @ApiOperation({ summary: 'Reintegrar personal de vacaciones' })
-  @ApiResponse({ status: 200, description: 'Reintegrado exitosamente' })
-  async reintegrate(
-    @Body() data: ReintegrateDto,
-    @CurrentUser() user: AuthenticatedUser,
-  ) {
-    return this.rotationService.reintegratePersonnel(data, user.supabaseUserId);
+  @ApiOperation({ summary: 'Ruta retirada', deprecated: true })
+  @ApiResponse({ status: 410 })
+  reintegrate() {
+    throw new GoneException(
+      'Cierra las vacaciones desde la sección de Coberturas.',
+    );
   }
 }
