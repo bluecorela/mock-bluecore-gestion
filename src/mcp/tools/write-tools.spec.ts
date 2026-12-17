@@ -571,7 +571,7 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
   const histories = [
     {
       origen: 'azure',
-      referencia: 'HU-28',
+      referencia: '13024',
       nombre: 'Validar acceso\nAvisos',
       puntos: 3,
       estado: 'Resolved',
@@ -593,7 +593,7 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
         row: 1,
         code: null,
         externalSource: 'azure',
-        externalKey: 'HU-28',
+        externalKey: '13024',
         name: histories[0].nombre,
         storyPoints: 3,
         estimatedWorkDays: 2,
@@ -647,7 +647,7 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
     historias: [...histories],
   });
   expect(result.content[0].text).toBe(`Se crearán 1
-(nueva) · Azure HU-28: Validar acceso Avisos
+(nueva) · Azure 13024: Validar acceso Avisos
   puntos: 3
   dias_estimados: 2 (calculado)
   responsable: Sin responsable
@@ -671,7 +671,7 @@ Se espera la confirmación del usuario ("sí") para aplicar esta vista previa.`)
     stories: [
       {
         externalSource: 'azure',
-        externalKey: 'HU-28',
+        externalKey: '13024',
         name: histories[0].nombre,
         storyPoints: 3,
         estimatedWorkDays: 2,

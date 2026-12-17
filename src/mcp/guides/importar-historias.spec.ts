@@ -33,3 +33,24 @@ it('requiere un sí explícito para conservar al responsable de una HU bloqueada
     /Solo con un «sí» explícito.*sin_responsable: true.*conserva a su responsable actual, incluso si ya salió del equipo/,
   );
 });
+
+describe('guía para importar historias', () => {
+  it('usa como referencia la clave de Jira y el ID numérico de Azure', () => {
+    expect(GUIA_IMPORTAR_HISTORIAS).toContain('GDS-1291');
+    expect(GUIA_IMPORTAR_HISTORIAS).toContain(
+      'En Azure es siempre el ID numérico de la historia',
+    );
+    expect(GUIA_IMPORTAR_HISTORIAS).not.toMatch(
+      /no uses el ID numérico|nunca uses el ID numérico/i,
+    );
+    expect(
+      GUIA_IMPORTAR_HISTORIAS.match(/SELECT \[System\.Id\]/g),
+    ).toHaveLength(2);
+  });
+
+  it('explica cómo leer capturas de Azure', () => {
+    expect(GUIA_IMPORTAR_HISTORIAS).toContain('Boards → Backlogs');
+    expect(GUIA_IMPORTAR_HISTORIAS).toContain('Taskboard');
+    expect(GUIA_IMPORTAR_HISTORIAS).toContain('«- BlueCore»');
+  });
+});
