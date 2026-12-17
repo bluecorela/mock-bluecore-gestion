@@ -85,6 +85,13 @@ export const sprintErrorCodes = {
     message:
       'La carga cambió desde la vista previa; genera la vista previa de nuevo',
   },
+  EXTERNAL_REFERENCE_INVALID: { status: 400, message: undefined },
+  EXTERNAL_REFERENCE_CONFLICT: { status: 409, message: undefined },
+  ASSIGNEE_NOT_IN_TEAM: {
+    status: 400,
+    message:
+      'El responsable debe ser integrante activo o líder vigente del equipo',
+  },
 } as const;
 
 export type SprintErrorCode = keyof typeof sprintErrorCodes;

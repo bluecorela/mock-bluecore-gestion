@@ -260,6 +260,10 @@ export class SprintsService {
           creates: [],
           updates: [],
           errors: [],
+          blocked: [],
+          skipped: [],
+          assigneeConfirmations: [],
+          warnings: [],
           confirmationToken: null,
           expiresAt: null,
         };

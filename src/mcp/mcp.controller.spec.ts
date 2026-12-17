@@ -1,3 +1,4 @@
+import { GUIA_IMPORTAR_HISTORIAS } from './guides/importar-historias';
 import { OrganizationService } from '../organization/services/organization.service';
 import type { LedTeam } from '../organization/interfaces/organization.interface';
 import {
@@ -43,10 +44,10 @@ const organization = { findLedTeams } as unknown as OrganizationService;
 
 describe('MCP', () => {
   it.each([
-    ['Scrum Master', 5],
-    ['Arquitecto', 6],
-    ['Admin', 13],
-    ['Ingeniero de Software', 6],
+    ['Scrum Master', 6],
+    ['Arquitecto', 7],
+    ['Admin', 14],
+    ['Ingeniero de Software', 7],
   ])('tools/list de %s', async (role, count) => {
     const server = createServer(
       new InternalApi('http://unused', 'token', {
@@ -70,6 +71,18 @@ describe('MCP', () => {
     try {
       const { tools } = await client.listTools();
       expect(tools).toHaveLength(count);
+      expect(client.getInstructions()).toContain(
+        'llama antes a guia_importar_historias',
+      );
+      expect(client.getInstructions()?.length).toBeLessThanOrEqual(1024);
+      expect(
+        tools.find(({ name }) => name === 'guia_importar_historias')
+          ?.annotations,
+      ).toEqual({ readOnlyHint: true });
+      const guide = await client.callTool({ name: 'guia_importar_historias' });
+      expect(guide.content).toEqual([
+        { type: 'text', text: GUIA_IMPORTAR_HISTORIAS },
+      ]);
       expect(
         Boolean(
           tools.find(({ name }) => name === 'listar_equipos')?.inputSchema
@@ -549,7 +562,11 @@ describe('Ámbito de equipos en el SDK MCP', () => {
     await withClient(api, cache, [], async (client) => {
       expect(client.getInstructions()).toBe(noTools);
       await expect(client.listTools()).resolves.toEqual({ tools: [] });
-      for (const name of ['cargar_historias', 'herramienta_inexistente']) {
+      for (const name of [
+        'cargar_historias',
+        'guia_importar_historias',
+        'herramienta_inexistente',
+      ]) {
         await expect(
           client.callTool({
             name,

@@ -1,6 +1,6 @@
 import { teamDescriptions } from './team-tools';
 import { userDescriptions } from './user-tools';
-import { writeSchemas } from './write-tools';
+import { writeDescriptions, writeSchemas } from './write-tools';
 
 it.each([5000, 5001])('valida el límite de descripción: %i', (length) => {
   const historia = {
@@ -27,10 +27,11 @@ it.each([5000, 5001])('valida el límite de descripción: %i', (length) => {
   }
 });
 
-it('limita las descripciones de usuarios y equipos a 1024 caracteres', () => {
+it('limita las descripciones de escritura a 1024 caracteres', () => {
   for (const description of Object.values({
     ...userDescriptions,
     ...teamDescriptions,
+    ...writeDescriptions,
   })) {
     expect(description.length).toBeLessThanOrEqual(1024);
   }

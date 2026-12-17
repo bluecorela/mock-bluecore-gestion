@@ -7,6 +7,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
+import { sprintErrorException } from '../sprint-error-codes';
 import { canonicalJson } from './canonical-json';
 
 import type { UserAdminOperation } from '../../user-admin/user-admin.types';
@@ -24,6 +25,7 @@ type LoadInput = {
   employeeId: string;
   target: string;
   content: unknown;
+  plan?: unknown;
   displayNumber?: number;
 };
 
@@ -55,8 +57,10 @@ export class LoadConfirmationService {
 
   issue(input: LoadInput): { token: string; expiresAt: string } {
     let hash: string;
+    let planHash: string | undefined;
     try {
       hash = this.hash(input.content);
+      if (input.plan !== undefined) planHash = this.hash(input.plan);
     } catch {
       throw new BadRequestException('El contenido de la carga no es válido');
     }
@@ -69,6 +73,7 @@ export class LoadConfirmationService {
         sub: input.employeeId,
         target: input.target,
         hash,
+        planHash,
         displayNumber: input.displayNumber,
         exp,
       }),
@@ -84,6 +89,8 @@ export class LoadConfirmationService {
     expected: LoadInput,
     withDisplayNumber?: (displayNumber: number) => unknown,
   ): { confirmationId: string; displayNumber?: number } {
+    let confirmation: { confirmationId: string; displayNumber?: number };
+    let planHash: unknown;
     try {
       if (typeof token !== 'string') throw new Error();
       const parts = token.split('.');
@@ -141,13 +148,18 @@ export class LoadConfirmationService {
           ? withDisplayNumber(displayNumber)
           : expected.content;
       if (p.hash !== this.hash(content)) throw new Error();
-      return {
+      planHash = p.planHash;
+      confirmation = {
         confirmationId: p.id,
         ...(displayNumber !== undefined && { displayNumber }),
       };
     } catch {
       throw new BadRequestException(invalidMessage);
     }
+    if (expected.plan !== undefined && planHash !== this.hash(expected.plan)) {
+      throw sprintErrorException('LOAD_PREVIEW_CHANGED');
+    }
+    return confirmation;
   }
 
   private hash(content: unknown): string {
@@ -164,4 +176,14 @@ export class LoadConfirmationService {
     if (decoded.toString('base64url') !== part) throw new Error();
     return decoded;
   }
+}
+
+export function requireStoryLoadToken(dto: {
+  confirmationToken?: string;
+}): string {
+  if (!dto.confirmationToken)
+    throw new BadRequestException(
+      'Falta confirmationToken; genera la vista previa primero',
+    );
+  return dto.confirmationToken;
 }

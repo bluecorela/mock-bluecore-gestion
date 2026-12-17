@@ -17,6 +17,8 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
             : [
                 {
                   code: 'HU-1',
+                  externalSource: 'azure',
+                  externalKey: 'HU-28',
                   name: 'Una HU',
                   storyPoints: 3,
                   status: 'in_progress',
@@ -50,6 +52,8 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
   expect(JSON.parse(result.content[0].text)).toEqual([
     {
       codigo: 'HU-1',
+      origen: 'azure',
+      referencia: 'HU-28',
       nombre: 'Una HU',
       puntos: 3,
       estado: 'En progreso',
@@ -58,6 +62,8 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
     },
     {
       codigo: 'HU-2',
+      origen: null,
+      referencia: null,
       nombre: 'Otra',
       puntos: 0,
       estado: 'Planificada',

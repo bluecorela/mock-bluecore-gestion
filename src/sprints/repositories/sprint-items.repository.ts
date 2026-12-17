@@ -177,6 +177,11 @@ export class SprintItemsRepository {
   ): never {
     const codedError = sprintExceptionFromSupabase(error);
     if (codedError) throw codedError;
+    if (error.code === '40001') {
+      throw new ConflictException(
+        'Cambió el acceso al equipo. Reintenta la operación.',
+      );
+    }
     // Respaldo eliminable cuando la nube tenga la migración 20261118.
     if (error.code === '23505') {
       throw new ConflictException(

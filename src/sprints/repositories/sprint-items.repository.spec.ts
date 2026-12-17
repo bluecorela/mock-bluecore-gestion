@@ -183,6 +183,43 @@ describe('SprintItemsRepository con códigos duplicados', () => {
     },
   );
 
+  it.each([
+    [
+      'create',
+      { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
+      400,
+      'El responsable debe ser integrante activo o líder vigente del equipo',
+    ],
+    [
+      'update',
+      { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
+      400,
+      'El responsable debe ser integrante activo o líder vigente del equipo',
+    ],
+    [
+      'update',
+      { code: '40001' },
+      409,
+      'Cambió el acceso al equipo. Reintenta la operación.',
+    ],
+  ] as const)(
+    '%s traduce errores de asignación de la base %j',
+    async (method, error, status, message) => {
+      single.mockResolvedValue({ data: null, error });
+      const assigned = { assigned_employee_id: 'e' };
+      const request =
+        method === 'create'
+          ? repository.create('sprint_user_stories', assigned)
+          : repository.update(
+              'sprint_user_stories',
+              'sprint',
+              'story',
+              assigned,
+            );
+      await expect(request).rejects.toMatchObject({ status, message });
+    },
+  );
+
   it.each(['create', 'update'] as const)(
     '%s conserva el mensaje de conflicto de bugs',
     async (operation) => {

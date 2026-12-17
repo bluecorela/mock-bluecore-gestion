@@ -4,17 +4,26 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  Equals,
   IsEmail,
   IsIn,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
+
+function requireNewStoryField(row: StoryLoadItemDto, value: unknown) {
+  return (
+    value !== undefined || !(row.code || row.externalKey || row.externalSource)
+  );
+}
 
 export class StoryLoadItemDto {
   @Transform(({ value }: { value: unknown }) =>
@@ -25,13 +34,42 @@ export class StoryLoadItemDto {
   @MaxLength(60)
   code?: string;
 
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['jira', 'azure'])
+  externalSource?: 'jira' | 'azure';
+
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @ValidateIf((_, value) => value !== undefined)
+  @IsString()
+  @Matches(/^\S+$/)
+  @MaxLength(60)
+  externalKey?: string;
+
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim() || undefined : value,
+  )
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  assigneeName?: string;
+
+  @ValidateIf((_, value) => value !== undefined)
+  @Equals(true)
+  withoutAssignee?: true;
+
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
+  @ValidateIf(requireNewStoryField)
   @IsString()
   @IsNotEmpty()
   @MaxLength(180)
-  name: string;
+  name?: string;
 
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() || undefined : value,
@@ -41,10 +79,11 @@ export class StoryLoadItemDto {
   @MaxLength(5000)
   description?: string;
 
+  @ValidateIf(requireNewStoryField)
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
   @Max(99999999)
-  storyPoints: number;
+  storyPoints?: number;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
@@ -79,6 +118,7 @@ export class StoryLoadDto {
 
 export class UpdateStoryByCodeDto extends PartialType(
   OmitType(StoryLoadItemDto, ['code'] as const),
+  { skipNullProperties: false },
 ) {
   @IsOptional()
   @IsString()

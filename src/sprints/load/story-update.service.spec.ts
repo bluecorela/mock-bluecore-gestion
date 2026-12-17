@@ -33,11 +33,17 @@ const story = () => ({
 describe('StoryUpdateService', () => {
   let service: StoryUpdateService;
   let tokens: LoadConfirmationService;
-  const repo = { findOpenStoriesByCode: jest.fn(), updateStoryById: jest.fn() };
+  const repo = {
+    findOpenStoriesByCode: jest.fn(),
+    findStoriesByCodes: jest.fn(),
+    findStoriesByReferences: jest.fn(),
+    findAssigneeMembers: jest.fn(),
+    findAssigneeDirectory: jest.fn(),
+    updateStoryById: jest.fn(),
+  };
   const org = {
     assertTeamLeader: jest.fn(),
     findLedTeams: jest.fn(),
-    findEmployees: jest.fn(),
     findTeamLeaders: jest.fn(),
   };
   beforeEach(async () => {
@@ -45,7 +51,10 @@ describe('StoryUpdateService', () => {
     repo.findOpenStoriesByCode.mockResolvedValue([story()]);
     repo.updateStoryById.mockResolvedValue({ id: 'hu', story_points: 5 });
     org.findLedTeams.mockResolvedValue([{ id: 't' }]);
-    org.findEmployees.mockResolvedValue([
+    repo.findStoriesByCodes.mockResolvedValue([]);
+    repo.findStoriesByReferences.mockResolvedValue([]);
+    repo.findAssigneeDirectory.mockResolvedValue([]);
+    repo.findAssigneeMembers.mockResolvedValue([
       { id: 'p', email: 'person@example.com' },
     ]);
     org.findTeamLeaders.mockResolvedValue({
@@ -137,7 +146,13 @@ describe('StoryUpdateService', () => {
       expect(
         await service.previewByCode('HU-7', user, { name: 'Nueva' }),
       ).toMatchObject({
-        errors: ['No se puede actualizar una HU finalizada'],
+        errors: [],
+        skipped: [
+          {
+            reason: 'finalized',
+            message: 'No se puede actualizar una HU finalizada',
+          },
+        ],
         confirmationToken: null,
         expiresAt: null,
       });
@@ -151,7 +166,11 @@ describe('StoryUpdateService', () => {
       await service.previewByCode('HU-7', user, { status: 'in_progress' }),
     ).toMatchObject({
       errors: [
-        'En un sprint planificado las HU solo pueden estar Planificadas',
+        {
+          row: 1,
+          message:
+            'En un sprint planificado las HU solo pueden estar Planificadas',
+        },
       ],
       confirmationToken: null,
     });
@@ -162,7 +181,14 @@ describe('StoryUpdateService', () => {
         assigneeEmail: 'x@example.com',
       }),
     ).toMatchObject({
-      errors: ['El responsable x@example.com no pertenece al equipo'],
+      errors: [],
+      blocked: [
+        {
+          reason: 'assignee',
+          message:
+            'No encuentro el correo x@example.com en Bluecore. Envía el nombre completo del responsable.',
+        },
+      ],
       confirmationToken: null,
     });
   });
@@ -201,13 +227,20 @@ describe('StoryUpdateService', () => {
     });
     expect(issue).toHaveBeenCalledWith({
       operation: 'story_update',
-      target: 'hu',
+      target: 'HU-7',
       employeeId: '11111111-1111-4111-8111-111111111111',
       content: {
-        sprintId: 's',
         story: { assigneeEmail: 'person@example.com' },
-        assignees: { 'person@example.com': 'p' },
       },
+      plan: expect.objectContaining({
+        updates: [
+          expect.objectContaining({
+            storyId: 'hu',
+            sprintId: 's',
+            assignee: expect.objectContaining({ id: 'p' }),
+          }),
+        ],
+      }),
     });
   });
   it.each(['previewByCode', 'applyByCode'] as const)(
@@ -256,7 +289,11 @@ describe('StoryUpdateService', () => {
           name: change === 'content' ? 'Otra' : 'Nueva',
           confirmationToken: preview.confirmationToken!,
         }),
-      ).rejects.toMatchObject({ status: 400 });
+      ).rejects.toMatchObject(
+        change === 'content'
+          ? { status: 400 }
+          : { status: 409, response: { code: 'LOAD_PREVIEW_CHANGED' } },
+      );
       expect(repo.updateStoryById).not.toHaveBeenCalled();
     },
   );
@@ -272,7 +309,10 @@ describe('StoryUpdateService', () => {
         name: 'Nueva',
         confirmationToken: preview.confirmationToken!,
       }),
-    ).rejects.toThrow('No se puede actualizar una HU finalizada');
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'LOAD_PREVIEW_CHANGED' },
+    });
     expect(repo.updateStoryById).not.toHaveBeenCalled();
   });
   it('applies with signed sprint and team of story, without code and maps result', async () => {
@@ -289,11 +329,52 @@ describe('StoryUpdateService', () => {
       't',
       's',
       'hu',
-      { story_points: 5 },
+      { story_points: 5, expected_id: 'hu' },
       expect.any(String),
       '11111111-1111-4111-8111-111111111111',
     );
   });
+  it('enlaza una referencia normalizada a la HU y devuelve los datos mapeados', async () => {
+    const input = {
+      externalSource: 'azure' as const,
+      externalKey: ' ht-13 ',
+      withoutAssignee: true as const,
+    };
+    const preview = await service.previewByCode('HU-7', user, input);
+    expect(preview.update).toMatchObject({
+      code: 'HU-7',
+      externalSource: 'azure',
+      externalKey: 'HT-13',
+      current: { externalSource: null, externalKey: null },
+    });
+    expect(repo.findStoriesByReferences).toHaveBeenCalledWith('t', 'azure', [
+      'HT-13',
+    ]);
+    repo.updateStoryById.mockResolvedValue({
+      id: 'hu',
+      external_source: 'azure',
+      external_key: 'HT-13',
+    });
+    await expect(
+      service.applyByCode('HU-7', user, {
+        ...input,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).resolves.toEqual({
+      id: 'hu',
+      externalSource: 'azure',
+      externalKey: 'HT-13',
+    });
+    expect(repo.updateStoryById).toHaveBeenCalledWith(
+      't',
+      's',
+      'hu',
+      { external_source: 'azure', external_key: 'HT-13', expected_id: 'hu' },
+      expect.any(String),
+      user.employeeId,
+    );
+  });
+
   it.each([
     'Esta confirmación ya se usó',
     'La carga cambió desde la vista previa; genera la vista previa de nuevo',

@@ -26,6 +26,11 @@ import {
   teamSchemas,
 } from './tools/team-tools';
 
+import {
+  GUIA_IMPORTAR_HISTORIAS,
+  STORY_IMPORT_INSTRUCTIONS,
+} from './guides/importar-historias';
+
 export const MCP_LEADERS_ONLY =
   'El MCP está disponible solo para líderes (Admin, Arquitecto o Scrum Master designados)';
 
@@ -47,7 +52,7 @@ export function createServer(
           capabilities: { tools: {} },
           instructions: MCP_LEADERS_ONLY,
         }
-      : undefined,
+      : { instructions: STORY_IMPORT_INSTRUCTIONS },
   );
   if (blocked) {
     server.server.setRequestHandler(ListToolsRequestSchema, () => ({
@@ -59,6 +64,17 @@ export function createServer(
     }));
     return server;
   }
+
+  server.registerTool(
+    'guia_importar_historias',
+    {
+      description:
+        'Devuelve la guía para importar HU, incluidos los textos para Rovo y Azure.',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    () => ({ content: [{ type: 'text', text: GUIA_IMPORTAR_HISTORIAS }] }),
+  );
 
   const scope = admin ? null : ledTeams;
   const tools = createReadTools(api, admin, scope);
@@ -111,7 +127,7 @@ export function createServer(
     'listar_historias',
     {
       description:
-        'Lista las historias y correos de responsables por UUID, Sprint-N o N.',
+        'Lista las historias con origen, referencia y correos de responsables por UUID, Sprint-N o N.',
       inputSchema: { equipo_id: z.guid(), sprint_id: sprintReference },
     },
     tools.listar_historias,
