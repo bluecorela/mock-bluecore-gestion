@@ -18,6 +18,7 @@ import {
   OperationalSprintStatus,
 } from '../supabase/interfaces/supabase-interface';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
+import { canReadCoverageWarnings } from '../coverages/coverage-reads';
 import { SaveSprintEvaluationDto } from './dto/save-sprint-evaluation.dto';
 import { SprintsService } from '../sprints/services/sprints.service';
 
@@ -72,7 +73,12 @@ export class TeamsService {
     const selectedTeamId = selected?.id ?? null;
     const selectedTeamUuid = selected?.uuid ?? null;
     const dashboard = selectedTeamId
-      ? await this.getHomeDashboard(selectedTeamId, user)
+      ? await this.getHomeDashboard(
+          selectedTeamId,
+          user,
+          user.role === 'Admin' ||
+            ledTeams.some(({ code }) => code === selectedTeamId),
+        )
       : null;
 
     return {
@@ -196,7 +202,11 @@ export class TeamsService {
       },
     };
   }
-  async getHomeDashboard(teamId: string, user: AuthenticatedUser) {
+  async getHomeDashboard(
+    teamId: string,
+    user: AuthenticatedUser,
+    canReadTeamDetails?: boolean,
+  ) {
     const team = await this.getTeam(teamId);
     if (!team) return null;
     const legacyDashboard = await this.getDashboardData(teamId);
@@ -221,12 +231,19 @@ export class TeamsService {
         .sort((a, b) => a.startDate.localeCompare(b.startDate))[0] ??
       sprints[0] ??
       null;
+    const showIndividualResults =
+      canReadTeamDetails ??
+      (user.role === 'Admin' ||
+        (await this.supabaseDataService.findLedTeams(user.employeeId)).some(
+          ({ code }) => code === team.id,
+        ));
     let sprintDashboard: any = null;
     if (currentSprint) {
       try {
         sprintDashboard = await this.sprintsService.dashboard(
           teamId,
           currentSprint.id,
+          { includeCoverageDetails: showIndividualResults },
         );
       } catch (error) {
         console.warn(
@@ -245,11 +262,6 @@ export class TeamsService {
       console.warn('Team initiatives unavailable for Home:', error);
     }
 
-    const showIndividualResults =
-      user.role === 'Admin' ||
-      (await this.supabaseDataService.findLedTeams(user.employeeId)).some(
-        ({ code }) => code === team.id,
-      );
     const charts = legacyDashboard?.charts ?? null;
     const visibleCharts =
       charts &&
@@ -333,16 +345,29 @@ export class TeamsService {
     return this.supabaseDataService.getSprintEvaluationStatus(teamId, sprintId);
   }
 
-  async getSprintBoardContext(teamId: string) {
-    const [team, members, sprints, rotationHistory, evaluationStatus] =
+  async getSprintBoardContext(teamId: string, user: AuthenticatedUser) {
+    const team = await this.supabaseDataService.getTeam(teamId, true);
+    if (!team) return null;
+    const { uuid, ...legacyTeam } = team;
+    const coverageTeamIds: string[] | null = user.role === 'Admin' ? null : [];
+    if (
+      coverageTeamIds &&
+      uuid &&
+      user.employeeId &&
+      canReadCoverageWarnings(
+        user,
+        await this.supabaseDataService.findTeamLeaders(uuid),
+      )
+    ) {
+      coverageTeamIds.push(uuid);
+    }
+    const [members, sprints, rotationHistory, evaluationStatus] =
       await Promise.all([
-        this.getTeam(teamId),
         this.supabaseDataService.getEmployeeByTeam(teamId),
         this.getSprintsByTeam(teamId),
-        this.supabaseDataService.getRotationHistory(),
+        this.supabaseDataService.getRotationHistory(coverageTeamIds),
         this.getSprintEvaluationStatus(teamId),
       ]);
-    if (!team) return null;
 
     const teamKeys = new Set([teamId, team.id, team.name].filter(Boolean));
     const belongsToTeam = (value?: string | null) =>
@@ -356,7 +381,7 @@ export class TeamsService {
     );
 
     return {
-      team,
+      team: legacyTeam,
       members,
       sprints,
       rotationHistory: relevantRotationHistory,

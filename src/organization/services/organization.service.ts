@@ -172,10 +172,7 @@ export class OrganizationService {
     );
   }
 
-  async assertTeamAccess(
-    teamId: string,
-    user: AuthenticatedUser,
-  ): Promise<void> {
+  async assertTeamAccess(teamId: string, user: AuthenticatedUser) {
     const organization = await this.repository.findTeamOrganization(teamId);
     if (!organization) throw new NotFoundException('Team not found');
 
@@ -193,6 +190,7 @@ export class OrganizationService {
         'No tiene permisos para acceder a este equipo',
       );
     }
+    return organization;
   }
 
   async assignTeamProjectMember(

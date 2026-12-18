@@ -7,6 +7,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { OrganizationService } from '../../organization/services/organization.service';
+import { canReadCoverageWarnings } from '../../coverages/coverage-reads';
 import {
   CreateSprintDto,
   PreviewSprintDto,
@@ -97,20 +98,22 @@ export class SprintsService {
    * API avoids making the frontend request organization, employees, sprints,
    * history and the selected sprint dashboard independently.
    */
-  async initialContext(teamId: string, today?: string) {
-    const [
-      organization,
-      employees,
-      sprints,
-      activeInitiatives,
-      nextDisplayNumber,
-    ] = await Promise.all([
-      this.organizationService.findTeamOrganization(teamId),
-      this.organizationService.findEmployees(teamId),
-      this.findByTeam(teamId),
-      this.findActiveInitiatives(teamId),
-      this.repository.nextDisplayNumber(teamId),
-    ]);
+  async initialContext(
+    teamId: string,
+    user: AuthenticatedUser,
+    today?: string,
+  ) {
+    const organization = await this.organizationService.assertTeamAccess(
+      teamId,
+      user,
+    );
+    const [employees, sprints, activeInitiatives, nextDisplayNumber] =
+      await Promise.all([
+        this.organizationService.findEmployees(teamId),
+        this.findByTeam(teamId),
+        this.findActiveInitiatives(teamId),
+        this.repository.nextDisplayNumber(teamId),
+      ]);
 
     const referenceDate = today ?? this.today();
     const orderedSprints = [...sprints].sort(
@@ -136,7 +139,11 @@ export class SprintsService {
 
     const [dashboard, historicalDashboards] = await Promise.all([
       selectedSprint
-        ? this.fullDashboard(teamId, selectedSprint.id)
+        ? this.fullDashboard(
+            teamId,
+            selectedSprint.id,
+            canReadCoverageWarnings(user, organization.leaders),
+          )
         : Promise.resolve(null),
       this.historyDashboard(teamId, 3, sprints),
     ]);
@@ -173,7 +180,7 @@ export class SprintsService {
 
     return Promise.all(
       sprints.map(async (sprint) => {
-        const dashboard = await this.dashboard(teamId, sprint.id, false);
+        const dashboard = await this.dashboard(teamId, sprint.id);
         return {
           sprint: dashboard.sprint,
           initiatives: dashboard.initiatives,
@@ -498,7 +505,11 @@ export class SprintsService {
     };
   }
 
-  async dashboard(teamId: string, sprintId: string, includeAssignments = true) {
+  async dashboard(
+    teamId: string,
+    sprintId: string,
+    { includeCoverageDetails = false } = {},
+  ) {
     const dashboard = await this.repository.findDashboard(teamId, sprintId);
     if (!dashboard) throw sprintErrorException('SPRINT_NOT_FOUND');
     const [initiatives, stories, sprint, transfers, incomingTransfers] =
@@ -510,14 +521,14 @@ export class SprintsService {
         this.repository.findTransfersIn(sprintId),
       ]);
     const [assignableEmployees, coverageWarnings] =
-      sprint && includeAssignments
+      sprint && includeCoverageDetails
         ? await Promise.all([
             this.repository.findAssignableEmployees(
               sprint.teamId,
               sprint.startDate,
               sprint.endDate,
             ),
-            this.repository.findCoverageWarnings(sprint.teamId, sprint.id),
+            this.repository.findCoverageWarnings(sprint.teamId, null),
           ])
         : [[], []];
     const storyCounts = stories.reduce<{
@@ -640,9 +651,13 @@ export class SprintsService {
     };
   }
 
-  async fullDashboard(teamId: string, sprintId: string) {
+  async fullDashboard(
+    teamId: string,
+    sprintId: string,
+    includeCoverageDetails: boolean,
+  ) {
     const [dashboard, initiatives, stories, bugs, risks] = await Promise.all([
-      this.dashboard(teamId, sprintId),
+      this.dashboard(teamId, sprintId, { includeCoverageDetails }),
       this.itemsRepository.findAll('sprint_initiatives', sprintId),
       this.itemsRepository.findAll('sprint_user_stories', sprintId),
       this.itemsRepository.findAll('sprint_bugs', sprintId),

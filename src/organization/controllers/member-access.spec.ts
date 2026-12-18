@@ -31,9 +31,10 @@ describe('Rutas REST para Arquitecto y Scrum Master integrantes', () => {
   const repo = {
     isEmployeeInTeam: jest.fn().mockResolvedValue(true),
     findTeamsForEmployee: jest.fn().mockResolvedValue([team]),
-    findTeamOrganization: jest.fn().mockResolvedValue({ team }),
+    findTeamOrganization: jest.fn().mockResolvedValue({ team, leaders }),
     findEmployees: jest.fn().mockResolvedValue(marker),
     findTeamLeaders: jest.fn().mockResolvedValue(leaders),
+    findLedTeams: jest.fn().mockResolvedValue([]),
   };
   const query = {
     select: () => query,
@@ -45,7 +46,7 @@ describe('Rutas REST para Arquitecto y Scrum Master integrantes', () => {
     { getV2Client: () => ({ from: () => query }) } as unknown as SupabaseClient,
     {
       getTeams: async () => [{ id: code }],
-      getTeam: async () => ({ id: code }),
+      getTeam: async () => ({ id: code, uuid: id }),
     } as unknown as TeamDirectoryRepository,
     {} as NavigationRepository,
     repo as unknown as OrganizationRepository,

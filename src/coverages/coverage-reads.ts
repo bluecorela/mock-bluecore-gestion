@@ -1,7 +1,22 @@
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
+import {
+  hasTeamLeaderRole,
+  type TeamLeaders,
+} from '../organization/interfaces/organization.interface';
 import type { SupabaseClient } from '../supabase/supabase.client';
 import type { CoverageWarningDto } from './coverages.dto';
 
 type Database = ReturnType<SupabaseClient['getV2Client']>;
+
+export function canReadCoverageWarnings(
+  user: AuthenticatedUser,
+  leaders: TeamLeaders,
+) {
+  return (
+    user.role === 'Admin' ||
+    hasTeamLeaderRole(leaders, user.employeeId, ['ARCHITECT', 'SCRUM_MASTER'])
+  );
+}
 
 export interface SprintPerson {
   id: string;

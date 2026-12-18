@@ -11,6 +11,10 @@ import { SprintsRepository } from '../repositories/sprints.repository';
 import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import { OrganizationService } from '../../organization/services/organization.service';
 import type { Sprint } from '../interfaces/sprint.interface';
+import { Test } from '@nestjs/testing';
+import { OperationsService } from '../../operations/operations.service';
+import { SupabaseDataService } from '../../supabase/supabase-data.service';
+import { TeamsService } from '../../teams/teams.service';
 
 const user = {
   personnelId: 'px4vN55npYtPR3YnEERp',
@@ -74,6 +78,7 @@ describe('SprintsService initialContext', () => {
   };
   const organizationService = {
     findTeamOrganization: jest.fn(),
+    assertTeamAccess: jest.fn(),
     findEmployees: jest.fn(),
     findTeamLeaders: jest.fn(),
     assertTeamLeader: jest.fn(),
@@ -98,6 +103,8 @@ describe('SprintsService initialContext', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    repository.findAssignableEmployees.mockResolvedValue([]);
+    repository.findCoverageWarnings.mockResolvedValue([]);
     repository.nextDisplayNumber.mockResolvedValue(1);
     repository.hasDisplayNumber.mockResolvedValue(false);
     organizationService.assertTeamLeader.mockResolvedValue(undefined);
@@ -112,6 +119,14 @@ describe('SprintsService initialContext', () => {
     repository.findActiveInitiatives.mockResolvedValue([{ id: 'initiative' }]);
     organizationService.findTeamOrganization.mockResolvedValue({
       team: { id: 'team-id' },
+      assignments: [],
+    });
+    organizationService.assertTeamAccess.mockResolvedValue({
+      team: { id: 'team-id' },
+      leaders: {
+        architect: { id: 'architect-id' },
+        scrumMaster: { id: 'sm-id' },
+      },
       assignments: [],
     });
     organizationService.findEmployees.mockResolvedValue([]);
@@ -472,7 +487,7 @@ describe('SprintsService initialContext', () => {
       .spyOn(service, 'historyDashboard')
       .mockResolvedValue([]);
 
-    const context = await service.initialContext('team-id', '2026-09-16');
+    const context = await service.initialContext('team-id', user, '2026-09-16');
 
     expect(context.selectedSprint?.id).toBe('active');
     expect(context.nextDisplayNumber).toBe(43);
@@ -481,73 +496,135 @@ describe('SprintsService initialContext', () => {
     expect(repository.findByTeam).toHaveBeenCalledTimes(1);
   });
 
-  it('entrega asignables y P2 del sprint seleccionado en el contexto inicial y su dashboard', async () => {
-    const selected = sprint('selected', 4, 'in_progress');
-    const planned = sprint('future', 5, 'planned');
-    repository.findByTeam.mockResolvedValue([selected, planned]);
-    repository.findById.mockResolvedValue(selected);
-    repository.findDashboard.mockResolvedValue({
-      sprint: selected,
-      stories: {},
-      initiatives: {},
-      bugs: {},
-      risks: {},
-    });
-    itemsRepository.countBySprint.mockResolvedValue(0);
-    itemsRepository.findAll.mockResolvedValue([]);
-    const people = [
-      {
-        id: 'replacement',
-        name: 'Ana',
-        kind: 'coverage',
-        coverageUntil: selected.endDate,
-        onVacation: null,
-      },
-      {
-        id: 'holder',
-        name: 'Bea',
-        kind: 'regular',
-        coverageUntil: null,
-        onVacation: {
-          kind: 'completo',
-          dates: [{ startDate: selected.startDate, endDate: selected.endDate }],
+  it.each([
+    ['Admin', 'employee', true],
+    ['Arquitecto', 'architect-id', true],
+    ['Scrum Master', 'sm-id', true],
+    ['Arquitecto', 'non-designated', false],
+    ['Ingeniero de Software', 'replacement', false],
+  ])(
+    'protege asignables y avisos en contexto inicial, dashboard e Inicio para %s (%s)',
+    async (role, employeeId, visible) => {
+      const selected = sprint('selected', 4, 'in_progress');
+      const planned = sprint('future', 5, 'planned');
+      repository.findByTeam.mockResolvedValue([selected, planned]);
+      repository.findById.mockResolvedValue(selected);
+      repository.findDashboard.mockResolvedValue({
+        sprint: selected,
+        stories: {},
+        initiatives: {},
+        bugs: {},
+        risks: {},
+      });
+      itemsRepository.countBySprint.mockResolvedValue(0);
+      itemsRepository.findAll.mockResolvedValue([]);
+      const people = [
+        {
+          id: 'replacement',
+          name: 'Ana',
+          kind: 'coverage',
+          coverageUntil: selected.endDate,
+          onVacation: null,
         },
-      },
-    ];
-    const warnings = [
-      {
-        sprintId: selected.id,
-        storyId: 'hu',
-        employeeId: 'previous',
-        reason: 'cancelled',
-        coverageUntil: null,
-      },
-    ];
-    repository.findAssignableEmployees.mockResolvedValueOnce(people);
-    repository.findCoverageWarnings.mockResolvedValueOnce(warnings);
-    await expect(
-      service.initialContext('team-id', '2026-09-16'),
-    ).resolves.toMatchObject({
-      employees: [],
-      assignableEmployees: people,
-      coverageWarnings: warnings,
-      dashboard: { assignableEmployees: people, coverageWarnings: warnings },
-    });
-    expect(repository.findAssignableEmployees).toHaveBeenCalledWith(
-      'team-id',
-      selected.startDate,
-      selected.endDate,
-    );
-    expect(repository.findCoverageWarnings).toHaveBeenCalledWith(
-      'team-id',
-      selected.id,
-    );
-  });
+        {
+          id: 'holder',
+          name: 'Bea',
+          kind: 'regular',
+          coverageUntil: null,
+          onVacation: {
+            kind: 'completo',
+            dates: [
+              { startDate: selected.startDate, endDate: selected.endDate },
+            ],
+          },
+        },
+      ];
+      const warnings = [
+        {
+          sprintId: planned.id,
+          storyId: 'hu',
+          employeeId: 'previous',
+          reason: 'cancelled',
+          coverageUntil: null,
+        },
+      ];
+      repository.findAssignableEmployees.mockResolvedValue(people);
+      repository.findCoverageWarnings.mockResolvedValue(warnings);
+      const expected = {
+        assignableEmployees: visible ? people : [],
+        coverageWarnings: visible ? warnings : [],
+      };
+      const actor = { ...user, role, employeeId } as AuthenticatedUser;
+      await expect(
+        service.initialContext('team-id', actor, '2026-09-16'),
+      ).resolves.toMatchObject({
+        employees: [],
+        ...expected,
+        dashboard: expected,
+      });
+      expect(organizationService.assertTeamAccess).toHaveBeenCalledTimes(1);
+      expect(organizationService.findTeamLeaders).not.toHaveBeenCalled();
+      await expect(
+        service.dashboard('team-id', selected.id, {
+          includeCoverageDetails: visible,
+        }),
+      ).resolves.toMatchObject(expected);
+
+      const module = await Test.createTestingModule({
+        providers: [
+          TeamsService,
+          { provide: OperationsService, useValue: {} },
+          { provide: SprintsService, useValue: service },
+          {
+            provide: SupabaseDataService,
+            useValue: {
+              getTeam: jest
+                .fn()
+                .mockResolvedValue({ id: 'team-id', name: 'Equipo' }),
+              findLedTeams: jest
+                .fn()
+                .mockResolvedValue(
+                  visible && role !== 'Admin' ? [{ code: 'team-id' }] : [],
+                ),
+            },
+          },
+        ],
+      }).compile();
+      try {
+        const teams = module.get(TeamsService);
+        jest.spyOn(teams, 'getDashboardData').mockResolvedValue(null);
+        repository.findTeamInitiatives.mockResolvedValue([]);
+        await expect(
+          teams.getHomeDashboard('team-id', actor),
+        ).resolves.toMatchObject({ sprintDashboard: expected });
+      } finally {
+        await module.close();
+      }
+
+      expect(repository.findAssignableEmployees).toHaveBeenCalledTimes(
+        visible ? 3 : 0,
+      );
+      expect(repository.findCoverageWarnings).toHaveBeenCalledTimes(
+        visible ? 3 : 0,
+      );
+      if (visible) {
+        expect(repository.findAssignableEmployees).toHaveBeenCalledWith(
+          'team-id',
+          selected.startDate,
+          selected.endDate,
+        );
+        expect(repository.findCoverageWarnings).toHaveBeenCalledWith(
+          'team-id',
+          null,
+        );
+      }
+    },
+  );
 
   it('returns team initiatives even if the team has no sprint', async () => {
     repository.findByTeam.mockResolvedValue([]);
 
-    const context = await service.initialContext('team-id', '2026-09-16');
+    const context = await service.initialContext('team-id', user, '2026-09-16');
 
     expect(context.selectedSprint).toBeNull();
     expect(context.nextDisplayNumber).toBe(1);
@@ -560,7 +637,7 @@ describe('SprintsService initialContext', () => {
     repository.nextDisplayNumber.mockResolvedValue(null);
     repository.findByTeam.mockResolvedValue([]);
 
-    const context = await service.initialContext('team-id', '2026-09-16');
+    const context = await service.initialContext('team-id', user, '2026-09-16');
 
     expect(context.nextDisplayNumber).toBeNull();
   });
@@ -638,7 +715,7 @@ describe('SprintsService initialContext', () => {
     jest.spyOn(service, 'fullDashboard').mockResolvedValue({} as never);
     jest.spyOn(service, 'historyDashboard').mockResolvedValue([]);
 
-    const context = await service.initialContext('team-id', '2026-10-16');
+    const context = await service.initialContext('team-id', user, '2026-10-16');
 
     expect(context.selectedSprint?.id).toBe('future');
   });

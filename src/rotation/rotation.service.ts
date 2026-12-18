@@ -14,7 +14,7 @@ export class RotationService {
         this.supabaseDataService.getTeams(),
         this.supabaseDataService.getPersonnel(),
         this.supabaseDataService.getVacationingPersonnel(),
-        this.supabaseDataService.getRotationHistory(),
+        this.supabaseDataService.getRotationHistory(null),
       ],
     );
     const vacationPool = personnel.filter(

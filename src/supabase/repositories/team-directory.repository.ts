@@ -48,16 +48,22 @@ export class TeamDirectoryRepository {
     }));
   }
 
-  async getTeam(teamId: string): Promise<Team | null> {
+  async getTeam(teamId: string, includeUuid = false): Promise<Team | null> {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from('teams')
-      .select('code,name')
+      .select('id,code,name')
       .eq('code', teamId.toLowerCase())
       .is('deleted_at', null)
       .maybeSingle();
     if (error) throw error;
-    return data ? { id: data.code, name: data.name } : null;
+    return data
+      ? {
+          id: data.code,
+          name: data.name,
+          ...(includeUuid ? { uuid: data.id } : {}),
+        }
+      : null;
   }
 
   async findTeamByName(name: string): Promise<Team | null> {

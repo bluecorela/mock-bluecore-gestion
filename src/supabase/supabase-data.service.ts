@@ -232,6 +232,10 @@ export class SupabaseDataService {
       : Promise.resolve([]);
   }
 
+  findTeamLeaders(teamId: string) {
+    return this.organization.findTeamLeaders(teamId);
+  }
+
   async findLegacyTeamsForUser(
     user: AuthenticatedUser,
     onlyWithEvaluations = false,
@@ -267,8 +271,8 @@ export class SupabaseDataService {
     return this.teamDirectory.getTeams(onlyWithEvaluations, includeInactive);
   }
 
-  getTeam(teamId: string): Promise<Team | null> {
-    return this.teamDirectory.getTeam(teamId);
+  getTeam(teamId: string, includeUuid = false): Promise<Team | null> {
+    return this.teamDirectory.getTeam(teamId, includeUuid);
   }
 
   findTeamByName(name: string): Promise<Team | null> {
@@ -1062,8 +1066,13 @@ export class SupabaseDataService {
     }));
   }
 
-  async getRotationHistory(): Promise<RotationHistory[]> {
+  async getRotationHistory(
+    coverageTeamIds: string[] | null,
+  ): Promise<RotationHistory[]> {
     const database = this.supabaseClient.getV2Client();
+    const coverageQuery = database
+      .from('team_coverage_assignments')
+      .select('id,employee_id,team_id,start_date,end_date,cancelled_at');
     const [legacy, absences, coverages] = await Promise.all([
       database
         .from('team_rotation_events')
@@ -1076,14 +1085,28 @@ export class SupabaseDataService {
         .is('replacement_employee_id', null)
         .not('start_date', 'is', null)
         .not('end_date', 'is', null),
-      database
-        .from('team_coverage_assignments')
-        .select('id,employee_id,team_id,start_date,end_date,cancelled_at'),
+      coverageTeamIds === null
+        ? coverageQuery
+        : coverageTeamIds.length
+          ? coverageQuery.in('team_id', coverageTeamIds)
+          : { data: [], error: null },
     ]);
     for (const result of [legacy, absences, coverages])
       if (result.error) throw result.error;
     const today = panamaDate();
-    const legacyEvents = legacy.data ?? [];
+    const legacyEvents = (legacy.data ?? []).filter((event) => {
+      if (coverageTeamIds === null) return true;
+      const { event_type: type } = event;
+      if (
+        type !== 'assignment' &&
+        type !== 'unassignment' &&
+        type !== 'coverage_cancelled'
+      )
+        return true;
+      const teamId =
+        type === 'unassignment' ? event.from_team_id : event.to_team_id;
+      return typeof teamId === 'string' && coverageTeamIds.includes(teamId);
+    });
     const recordedVacations = new Set<string>();
     for (const event of legacyEvents) {
       if (event.event_type !== 'vacation_start') continue;

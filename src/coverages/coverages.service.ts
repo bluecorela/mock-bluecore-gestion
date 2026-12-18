@@ -2,7 +2,6 @@ import {
   HttpException,
   Injectable,
   InternalServerErrorException,
-  NotFoundException,
 } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { OrganizationService } from '../organization/services/organization.service';
@@ -140,10 +139,22 @@ export class CoveragesService {
         'TEAM_REQUIRED',
         'Indica el equipo para consultar sus coberturas.',
       );
-    if (teamId) await this.assertTeamAccess(teamId, user);
-    const teamIds = teamId ? [teamId] : null;
-
     const db = this.supabase.getV2Client();
+    if (teamId) {
+      const { data: team, error } = await db
+        .from('teams')
+        .select('id')
+        .eq('id', teamId)
+        .is('deleted_at', null)
+        .maybeSingle();
+      if (error) throw error;
+      if (!team) throw businessError('TEAM_NOT_FOUND', 'El equipo no existe');
+      await this.organization.assertTeamLeader(teamId, user, [
+        'ARCHITECT',
+        'SCRUM_MASTER',
+      ]);
+    }
+    const teamIds = teamId ? [teamId] : null;
     const now = new Date();
     const today = panamaDate(now);
     const cutoff = new Date(`${today}T00:00:00Z`);
@@ -317,16 +328,6 @@ export class CoveragesService {
         employeeName: holders.get(String(row.employee_id))?.full_name ?? '',
       })),
     };
-  }
-
-  private async assertTeamAccess(teamId: string, user: AuthenticatedUser) {
-    try {
-      await this.organization.assertTeamAccess(teamId, user);
-    } catch (error) {
-      if (error instanceof NotFoundException)
-        throw businessError('TEAM_NOT_FOUND', 'El equipo no existe');
-      throw error;
-    }
   }
 
   async plan(input: PlanCoverageDto, user: AuthenticatedUser) {

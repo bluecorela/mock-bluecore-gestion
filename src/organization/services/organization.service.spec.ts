@@ -761,7 +761,7 @@ describe('OrganizationService', () => {
         role: 'Admin',
         teamId: null,
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(teamOrganization('another-team'));
   });
 
   it('allows a user to access their assigned team', async () => {
@@ -772,7 +772,7 @@ describe('OrganizationService', () => {
 
     await expect(
       service.assertTeamAccess('team-id', authenticatedUser),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(teamOrganization('team-id'));
   });
 
   it('rejects a user accessing a different team', async () => {

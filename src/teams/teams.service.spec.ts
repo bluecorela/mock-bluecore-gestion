@@ -19,6 +19,7 @@ describe('TeamsService', () => {
     getEffectiveMembers: jest.fn().mockResolvedValue([]),
     findLegacyTeamsForUser: jest.fn(),
     findLedTeams: jest.fn().mockResolvedValue([]),
+    findTeamLeaders: jest.fn(),
     getSprintsByTeam: jest.fn(),
     getDashboardMembers: jest.fn().mockResolvedValue(new Map()),
     getDashboardPersonnel: jest
@@ -332,6 +333,9 @@ describe('TeamsService', () => {
         } as AuthenticatedUser);
         expect(result?.currentSprint?.id).toBe(id);
         expect(sprintsService.today).toHaveBeenCalled();
+        expect(sprintsService.dashboard).toHaveBeenCalledWith('team-a', id, {
+          includeCoverageDetails: true,
+        });
       } finally {
         jest.useRealTimers();
       }
@@ -367,6 +371,9 @@ describe('TeamsService', () => {
       'protege puntajes y comentarios en Inicio para %s',
       async (_description, ledTeams, visible) => {
         jest.mocked(dataService.findLedTeams).mockResolvedValueOnce(ledTeams);
+        sprintsService.findByTeam.mockResolvedValueOnce([
+          { id: 'sprint-1', status: 'in_progress' },
+        ]);
         const member = {
           name: 'Ana',
           total_final: 91,
@@ -384,6 +391,14 @@ describe('TeamsService', () => {
           employeeId: 'employee',
         } as AuthenticatedUser);
         expect(result?.stats).toMatchObject({ averagePerformance: 91 });
+        expect(sprintsService.dashboard).toHaveBeenCalledWith(
+          'team-a',
+          'sprint-1',
+          {
+            includeCoverageDetails: visible,
+          },
+        );
+        expect(dataService.findLedTeams).toHaveBeenCalledTimes(1);
         expect(result?.charts?.lineChart).toEqual(lineChart);
         for (const charts of [result?.charts, result?.performanceCharts]) {
           if (visible) expect(charts).toHaveProperty('barChart', barChart);
@@ -589,57 +604,89 @@ describe('TeamsService', () => {
     expect(dataService.saveEvaluation).not.toHaveBeenCalled();
   });
 
-  it('returns the sprint board context and filters unrelated rotations', async () => {
-    jest
-      .spyOn(dataService, 'getTeam')
-      .mockResolvedValue({ id: 'gb-web', name: 'GB Web' });
-    jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([
-      {
-        id: 'employee-1',
-        name: 'Example Employee',
-        role: 'Ingeniero de Software',
-        email: 'employee@example.com',
-        teamId: 'gb-web',
-        status: 'activo',
-        onVacation: false,
-        replacementStartSprintId: null,
-      } satisfies Personnel,
-    ]);
-    jest.spyOn(dataService, 'getSprintsByTeam').mockResolvedValue([
-      {
-        id: 'sprint-id',
-        code: 'sprint-1',
-        sprint_number: 1,
-        team_id: 'gb-web',
-        start_date: '2026-08-03',
-        end_date: '2026-08-14',
-        sprint_closed: false,
-        status: 'in_progress',
-      } satisfies Sprint,
-    ]);
-    jest.spyOn(dataService, 'getRotationHistory').mockResolvedValue([
-      { id: 'rotation-1', fromTeam: 'gb-web', toTeam: 'pool-de-vacaciones' },
-      {
-        id: 'rotation-2',
-        fromTeam: 'sgb-evolucion',
-        toTeam: 'sgb-laboratorio',
-      },
-    ] satisfies RotationHistory[]);
-    jest.spyOn(dataService, 'getSprintEvaluationStatus').mockResolvedValue({
-      sprintId: 'sprint-1',
-      sprintNumber: 1,
-      teamMembers: [],
-      dates: { startDate: '2026-08-03', endDate: '2026-08-14' },
-      datesSaved: true,
-      sprintClosed: false,
-    });
+  it.each([
+    ['Admin', 'admin', null],
+    ['Arquitecto', 'designated-architect', ['team-uuid']],
+    ['Scrum Master', 'designated-sm', ['team-uuid']],
+    ['Arquitecto', 'non-designated', []],
+    ['Ingeniero de Software', 'replacement', []],
+  ])(
+    'acota el historial del cuadro de sprints para %s (%s)',
+    async (role, employeeId, scope) => {
+      jest
+        .spyOn(dataService, 'getTeam')
+        .mockResolvedValue({ id: 'gb-web', uuid: 'team-uuid', name: 'GB Web' });
+      jest.mocked(dataService.findTeamLeaders).mockResolvedValue({
+        architect: {
+          id: 'designated-architect',
+          employeeCode: 'arch',
+          fullName: 'Ana',
+          email: 'arch@example.com',
+        },
+        scrumMaster: {
+          id: 'designated-sm',
+          employeeCode: 'sm',
+          fullName: 'Bea',
+          email: 'sm@example.com',
+        },
+      });
+      jest.spyOn(dataService, 'getEmployeeByTeam').mockResolvedValue([
+        {
+          id: 'employee-1',
+          name: 'Example Employee',
+          role: 'Ingeniero de Software',
+          email: 'employee@example.com',
+          teamId: 'gb-web',
+          status: 'activo',
+          onVacation: false,
+          replacementStartSprintId: null,
+        } satisfies Personnel,
+      ]);
+      jest.spyOn(dataService, 'getSprintsByTeam').mockResolvedValue([
+        {
+          id: 'sprint-id',
+          code: 'sprint-1',
+          sprint_number: 1,
+          team_id: 'gb-web',
+          start_date: '2026-08-03',
+          end_date: '2026-08-14',
+          sprint_closed: false,
+          status: 'in_progress',
+        } satisfies Sprint,
+      ]);
+      jest.spyOn(dataService, 'getRotationHistory').mockResolvedValue([
+        { id: 'rotation-1', fromTeam: 'gb-web', toTeam: 'pool-de-vacaciones' },
+        {
+          id: 'rotation-2',
+          fromTeam: 'sgb-evolucion',
+          toTeam: 'sgb-laboratorio',
+        },
+      ] satisfies RotationHistory[]);
+      jest.spyOn(dataService, 'getSprintEvaluationStatus').mockResolvedValue({
+        sprintId: 'sprint-1',
+        sprintNumber: 1,
+        teamMembers: [],
+        dates: { startDate: '2026-08-03', endDate: '2026-08-14' },
+        datesSaved: true,
+        sprintClosed: false,
+      });
 
-    await expect(
-      service.getSprintBoardContext('gb-web'),
-    ).resolves.toMatchObject({
-      team: { id: 'gb-web' },
-      rotationHistory: [{ id: 'rotation-1' }],
-      evaluationStatus: { sprintId: 'sprint-1' },
-    });
-  });
+      await expect(
+        service.getSprintBoardContext('gb-web', {
+          role,
+          employeeId,
+        } as AuthenticatedUser),
+      ).resolves.toMatchObject({
+        team: { id: 'gb-web' },
+        rotationHistory: [{ id: 'rotation-1' }],
+        evaluationStatus: { sprintId: 'sprint-1' },
+      });
+      expect(dataService.getTeam).toHaveBeenCalledWith('gb-web', true);
+      expect(dataService.findLedTeams).not.toHaveBeenCalled();
+      expect(jest.mocked(dataService.findTeamLeaders).mock.calls).toEqual(
+        role === 'Admin' ? [] : [['team-uuid']],
+      );
+      expect(dataService.getRotationHistory).toHaveBeenCalledWith(scope);
+    },
+  );
 });

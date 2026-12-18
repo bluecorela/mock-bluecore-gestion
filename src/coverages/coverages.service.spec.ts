@@ -100,9 +100,9 @@ describe('CoveragesService', () => {
   const from = jest.fn();
   const orgRepository = {
     findTeamLeaders: jest.fn(),
-    findTeamOrganization: jest.fn(),
     isEmployeeInTeam: jest.fn(),
   };
+  const findTeam = jest.fn();
   let service: CoveragesService;
 
   beforeEach(async () => {
@@ -114,10 +114,8 @@ describe('CoveragesService', () => {
         scrumMaster: { id: id === 'a' ? 'scrum' : 'other' },
       }),
     );
-    orgRepository.findTeamOrganization.mockResolvedValue({});
-    orgRepository.isEmployeeInTeam.mockImplementation((_id, team) =>
-      Promise.resolve(team === 'a'),
-    );
+    orgRepository.isEmployeeInTeam.mockResolvedValue(true);
+    findTeam.mockResolvedValue({ data: { id: 'a' }, error: null });
     const module = await Test.createTestingModule({
       providers: [
         CoveragesService,
@@ -173,10 +171,15 @@ describe('CoveragesService', () => {
     },
   );
 
-  it.each([scrum, user('Ingeniero de Software', 'replacement')])(
-    'lee coberturas con acceso de lectura como $role',
-    async (actor) => {
-      from.mockReturnValue({
+  describe('list', () => {
+    beforeEach(() => {
+      const teamQuery = {
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        is: jest.fn().mockReturnThis(),
+        maybeSingle: findTeam,
+      };
+      const coverageQuery = {
         select: jest.fn().mockReturnThis(),
         or: jest.fn().mockReturnThis(),
         order: jest.fn().mockReturnThis(),
@@ -192,7 +195,10 @@ describe('CoveragesService', () => {
             ],
             error: null,
           }).then(resolve),
-      });
+      };
+      from.mockImplementation((table: string) =>
+        table === 'teams' ? teamQuery : coverageQuery,
+      );
       rpc.mockResolvedValue({
         data: [
           {
@@ -204,27 +210,70 @@ describe('CoveragesService', () => {
         ],
         error: null,
       });
-      await expect(service.list('a', actor)).resolves.toMatchObject({
-        coverages: [{ employeeName: 'Ana', teamName: 'Alfa' }],
-        warnings: [{ storyId: 'hu', reason: 'cancelled', coverageUntil: null }],
-      });
-      expect(rpc).toHaveBeenCalledWith('get_coverage_story_warnings', {
-        p_team_ids: ['a'],
-        p_sprint_id: null,
-      });
-      await expect(service.list('b', scrum)).rejects.toBeInstanceOf(
-        ForbiddenException,
-      );
+    });
+
+    it.each([admin, architect, scrum])(
+      'lee coberturas del equipo como $role designado o Admin',
+      async (actor) => {
+        await expect(service.list('a', actor)).resolves.toMatchObject({
+          coverages: [{ employeeName: 'Ana', teamName: 'Alfa' }],
+          warnings: [
+            { storyId: 'hu', reason: 'cancelled', coverageUntil: null },
+          ],
+        });
+        expect(rpc).toHaveBeenCalledWith('get_coverage_story_warnings', {
+          p_team_ids: ['a'],
+          p_sprint_id: null,
+        });
+      },
+    );
+
+    it.each([
+      user('Ingeniero de Software', 'member'),
+      user('Arquitecto', 'non-designated'),
+      user('Ingeniero de Software', 'replacement'),
+    ])(
+      'deniega la lectura a $employeeId con acceso al equipo',
+      async (actor) => {
+        await expect(service.list('a', actor)).rejects.toBeInstanceOf(
+          ForbiddenException,
+        );
+        expect(orgRepository.isEmployeeInTeam).not.toHaveBeenCalled();
+        expect(from).not.toHaveBeenCalledWith('team_coverage_assignments');
+        expect(rpc).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([admin, scrum])(
+      'conserva TEAM_NOT_FOUND para $role',
+      async (actor) => {
+        findTeam.mockResolvedValueOnce({ data: null, error: null });
+        await expect(service.list('missing', actor)).rejects.toMatchObject({
+          status: 404,
+          response: { code: 'TEAM_NOT_FOUND' },
+        });
+        expect(orgRepository.findTeamLeaders).not.toHaveBeenCalled();
+        expect(rpc).not.toHaveBeenCalled();
+      },
+    );
+
+    it('exige teamId para un usuario sin rol de Admin', async () => {
       await expect(service.list(undefined, scrum)).rejects.toMatchObject({
         status: 400,
+        response: { code: 'TEAM_REQUIRED' },
       });
+      expect(from).not.toHaveBeenCalled();
+      expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('permite al Admin consultar todos los equipos', async () => {
       await service.list(undefined, admin);
-      expect(rpc).toHaveBeenLastCalledWith('get_coverage_story_warnings', {
+      expect(rpc).toHaveBeenCalledWith('get_coverage_story_warnings', {
         p_team_ids: null,
         p_sprint_id: null,
       });
-    },
-  );
+    });
+  });
 
   it.each([
     { actor: architect, teamId: 'b' },

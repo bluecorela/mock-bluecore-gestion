@@ -190,7 +190,7 @@ export class SprintsRepository {
     }));
   }
 
-  findCoverageWarnings(teamId: string, sprintId: string) {
+  findCoverageWarnings(teamId: string, sprintId: string | null) {
     return readCoverageWarnings(
       this.supabaseClient.getV2Client(),
       [teamId],

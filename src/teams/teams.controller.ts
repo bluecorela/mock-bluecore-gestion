@@ -129,7 +129,7 @@ export class TeamsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     await this.teamsService.assertTeamAccess(teamId, user);
-    const context = await this.teamsService.getSprintBoardContext(teamId);
+    const context = await this.teamsService.getSprintBoardContext(teamId, user);
     if (!context) throw new NotFoundException('No existe el equipo');
     return context;
   }

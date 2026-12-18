@@ -23,6 +23,7 @@ import { CurrentUser } from '../../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { Roles } from '../../auth/roles.decorator';
 import { RolesGuard } from '../../auth/roles.guard';
+import { canReadCoverageWarnings } from '../../coverages/coverage-reads';
 import { OrganizationService } from '../../organization/services/organization.service';
 import {
   CreateSprintDto,
@@ -81,8 +82,7 @@ export class SprintsController {
     @Query() query: SprintInitialContextQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.organizationService.assertTeamAccess(teamId, user);
-    return this.service.initialContext(teamId, query.today);
+    return this.service.initialContext(teamId, user, query.today);
   }
 
   @Post('preview')
@@ -108,8 +108,13 @@ export class SprintsController {
     @Param('sprintId', new ParseUUIDPipe()) sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.organizationService.assertTeamAccess(teamId, user);
-    return this.service.dashboard(teamId, sprintId);
+    const { leaders } = await this.organizationService.assertTeamAccess(
+      teamId,
+      user,
+    );
+    return this.service.dashboard(teamId, sprintId, {
+      includeCoverageDetails: canReadCoverageWarnings(user, leaders),
+    });
   }
 
   @Get(':sprintId/closure-summary')

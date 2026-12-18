@@ -701,7 +701,17 @@ describe('Historial de Rotación', () => {
         effective_at: '2026-12-01T12:00:00Z',
       };
       const source: Record<string, unknown[]> = {
-        team_rotation_events: [legacy],
+        team_rotation_events: [
+          legacy,
+          {
+            ...legacy,
+            id: 'legacy-coverage',
+            event_type: 'assignment',
+            from_team_id: 'pool',
+            to_team_id: 'team',
+            effective_at: '2026-11-30T12:00:00Z',
+          },
+        ],
         employee_absences: [
           {
             id: 'old',
@@ -755,13 +765,17 @@ describe('Historial de Rotación', () => {
           { id: 'pool', code: 'pool', name: 'Pool' },
         ],
       };
+      const coverageScope = jest.fn().mockReturnThis();
       const from = (table: string) => ({
         select: jest.fn().mockReturnThis(),
         order: jest.fn().mockReturnThis(),
         eq: jest.fn().mockReturnThis(),
         is: jest.fn().mockReturnThis(),
         not: jest.fn().mockReturnThis(),
-        in: jest.fn().mockReturnThis(),
+        in:
+          table === 'team_coverage_assignments'
+            ? coverageScope
+            : jest.fn().mockReturnThis(),
         then: (resolve: (value: unknown) => unknown) =>
           Promise.resolve({ data: source[table], error: null }).then(resolve),
       });
@@ -779,7 +793,7 @@ describe('Historial de Rotación', () => {
       }).compile();
       const history = await module
         .get(SupabaseDataService)
-        .getRotationHistory();
+        .getRotationHistory(null);
       expect(history.map(({ id, type }) => [id, type])).toEqual([
         ['absence:new', 'vacaciones'],
         ['coverage:c:end', 'fin-cobertura-vacaciones'],
@@ -787,12 +801,27 @@ describe('Historial de Rotación', () => {
         ['absence:other-team:end', 'reintegracion'],
         ['ev', 'vacaciones'],
         ['absence:other-team', 'vacaciones'],
+        ['legacy-coverage', 'cubriendo-vacaciones'],
       ]);
       expect(history[1]).toMatchObject({
         personnelId: 'bea',
         fromTeam: 'alfa',
         name: 'Bea',
       });
+      const historyWithoutCoverages = await module
+        .get(SupabaseDataService)
+        .getRotationHistory([]);
+      expect(historyWithoutCoverages.map(({ id }) => id)).toEqual([
+        'absence:new',
+        'absence:other-team:end',
+        'ev',
+        'absence:other-team',
+      ]);
+      const teamHistory = await module
+        .get(SupabaseDataService)
+        .getRotationHistory(['team']);
+      expect(coverageScope).toHaveBeenCalledWith('team_id', ['team']);
+      expect(teamHistory).toEqual(history);
     } finally {
       jest.useRealTimers();
     }
