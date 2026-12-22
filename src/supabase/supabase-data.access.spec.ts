@@ -896,14 +896,8 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
             }
             if (!evaluation.metadata.coverageId)
               return evaluation.counts_toward_cycle;
-            const owner = filter.match(/evaluator_id\.eq\.([^,]+)/)?.[1];
-            const members = filter
-              .match(/employee_id\.in\.\(([^)]*)\)/)?.[1]
-              .split(',');
-            return (
-              evaluation.evaluator_id === owner &&
-              !!members?.includes(evaluation.employee_id)
-            );
+            const owner = filter.match(/evaluator_id\.eq\.([^,)]+)/)?.[1];
+            return evaluation.evaluator_id === owner;
           });
           return query;
         }),
@@ -1494,7 +1488,9 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
           counts_toward_cycle: true,
         },
       ];
-      findActiveTeamMemberIds.mockResolvedValue([replacement]);
+      // Ya no cubre ni pertenece al equipo: su evaluador la sigue leyendo.
+      coverages = [];
+      findActiveTeamMemberIds.mockResolvedValue([]);
       const teamHistory = await performance.getHistory(
         destination.code,
         architect,

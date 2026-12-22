@@ -1946,14 +1946,12 @@ export class SupabaseDataService {
       .eq('team_id', team.id);
     if (viewer?.role !== 'Admin') {
       const evaluatorId = viewer?.employeeId;
-      const fixedMemberIds = evaluatorId
-        ? await this.organization.findActiveTeamMemberIds(team.id)
-        : [];
       const regular =
         'and(counts_toward_cycle.eq.true,metadata->>coverageId.is.null)';
-      query = fixedMemberIds.length
+      // Quien evaluó a un reemplazo conserva su lectura aunque la cobertura termine.
+      query = evaluatorId
         ? query.or(
-            `${regular},and(metadata->>coverageId.not.is.null,evaluator_id.eq.${evaluatorId},employee_id.in.(${fixedMemberIds.join(',')}))`,
+            `${regular},and(metadata->>coverageId.not.is.null,evaluator_id.eq.${evaluatorId})`,
           )
         : query
             .eq('counts_toward_cycle', true)
