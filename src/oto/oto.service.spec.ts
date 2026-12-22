@@ -46,6 +46,25 @@ describe('OtoService configuration', () => {
     });
   });
 
+  it('conserva el título de las secciones guardadas con las claves en español', async () => {
+    const service = new OtoService({
+      getOtoConfig: jest.fn().mockResolvedValue({
+        secciones: [
+          {
+            id: 'softSkills',
+            nombre: 'Habilidades Blandas',
+            tipo: 'calificacion_con_opciones',
+            preguntas: [],
+          },
+        ],
+      }),
+    } as unknown as SupabaseDataService);
+
+    await expect(service.getConfig()).resolves.toMatchObject({
+      sections: [{ name: 'Habilidades Blandas' }],
+    });
+  });
+
   it('returns the complete One to One team context', async () => {
     const dataService = {
       getTeam: jest.fn().mockResolvedValue({ id: 'gb-web', name: 'GB Web' }),

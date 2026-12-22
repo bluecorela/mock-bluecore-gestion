@@ -26,7 +26,7 @@ export class OtoService {
 
     const sections = (rawSections as any[]).map((section) => ({
       id: section.id,
-      name: section.name,
+      name: section.name ?? section.nombre,
       type: section.type ?? section.tipo,
       questions: (section.questions ?? section.preguntas ?? []).map(
         (question: any) => ({
