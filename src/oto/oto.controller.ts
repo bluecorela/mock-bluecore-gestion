@@ -46,8 +46,8 @@ export class OtoController {
     summary:
       'Obtener equipos e historial One to One para revisión administrativa',
   })
-  getAdminOverview() {
-    return this.otoService.getAdminOverview();
+  getAdminOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.otoService.getAdminOverview(user);
   }
 
   @Get('context/:teamId')
@@ -62,7 +62,7 @@ export class OtoController {
     await this.dataService.assertLegacyTeamAccess(teamId, user, {
       leader: ['ARCHITECT'],
     });
-    return this.otoService.getContext(teamId);
+    return this.otoService.getContext(teamId, user);
   }
 
   @Post('seed')
@@ -87,7 +87,7 @@ export class OtoController {
       leader: ['ARCHITECT'],
       requireActive: true,
     });
-    return this.otoService.save({ ...data, evaluatorName: user.name! });
+    return this.otoService.save(data, user);
   }
 
   @Get('history/:teamId')
@@ -102,6 +102,6 @@ export class OtoController {
     await this.dataService.assertLegacyTeamAccess(teamId, user, {
       leader: ['ARCHITECT'],
     });
-    return this.otoService.getHistory(teamId);
+    return this.otoService.getHistory(teamId, user);
   }
 }

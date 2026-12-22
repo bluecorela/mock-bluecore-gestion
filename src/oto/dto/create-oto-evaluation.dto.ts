@@ -4,6 +4,8 @@ import {
   IsString,
   IsObject,
   IsNumber,
+  IsInt,
+  Min,
   IsOptional,
 } from 'class-validator';
 
@@ -77,7 +79,8 @@ export class CreateOtoEvaluationDto {
     example: 1,
     required: false,
   })
-  @IsNumber()
+  @IsInt()
+  @Min(1)
   @IsOptional()
   evaluationNumber?: number;
 
@@ -119,10 +122,12 @@ export class CreateOtoEvaluationDto {
   finalSummary: { [key: string]: string };
 
   @ApiProperty({
-    description: 'Resumen de métricas de los 4 sprints',
+    description:
+      'Resumen de métricas de los 4 sprints, omitible en sesiones a demanda',
+    required: false,
     type: OtoSummaryDto,
   })
   @IsObject()
-  @IsNotEmpty()
-  summary: OtoSummaryDto;
+  @IsOptional()
+  summary?: OtoSummaryDto;
 }

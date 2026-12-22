@@ -15,6 +15,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  NotFoundException,
 } from '@nestjs/common';
 import { SupabaseClient } from './supabase.client';
 import {
@@ -30,7 +31,15 @@ import {
   RotationHistory,
   UpdatePersonnelData,
 } from './interfaces/supabase-interface';
-import { CreatePerformanceEvaluationDto } from '../performance/dto/performance-evaluation.dto';
+import {
+  CreateCoverageEvaluationDto,
+  CreatePerformanceEvaluationDto,
+  PerformanceEvaluationAnswersDto,
+} from '../performance/dto/performance-evaluation.dto';
+import {
+  mapEvaluationCoverages,
+  readEvaluationCoveragePeriods,
+} from './repositories/evaluation-coverages.repository';
 import { CreateOtoEvaluationDto } from '../oto/dto/create-oto-evaluation.dto';
 import { ForbiddenException } from '@nestjs/common';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
@@ -137,7 +146,15 @@ interface PerformanceAnswerRow {
   comment: string | null;
 }
 
+export interface EvaluationMember extends Personnel {
+  evaluable: boolean;
+  optional: boolean;
+  leaderRole: TeamLeaderRole | null;
+}
+
 interface PerformanceCycleRow {
+  period_start: string;
+  period_end: string | null;
   id: string;
   team_id: string;
   enabled_by: string | null;
@@ -151,6 +168,7 @@ interface PerformanceCycleRow {
 interface PerformanceEvaluationRow {
   id: string;
   cycle_id: string;
+  counts_toward_cycle: boolean;
   employee_id: string;
   evaluator_id: string;
   evaluation_number: number;
@@ -160,18 +178,37 @@ interface PerformanceEvaluationRow {
   additional_observations: string | null;
   feedback_confirmed: boolean;
   evaluated_at: string;
+  team_id: string;
+  metadata: {
+    coverageId?: string;
+    coverageTeamId?: string;
+    generalPoolAfterClose?: boolean;
+    leaderEvaluation?: boolean;
+  };
+}
+
+interface PerformanceEvaluationSummaryRow {
+  id: string;
+  employee_id: string;
+  evaluator_id: string;
+  cycle_id: string;
+  evaluated_at: string;
+  counts_toward_cycle: boolean;
+  coverage_id: string | null;
+  coverage_team_id: string | null;
+  general_pool_after_close: boolean | null;
+  leader_evaluation: boolean | null;
+  evaluator: { full_name: string } | null;
+  team: TeamSummaryRow;
 }
 
 export const OPEN_PERFORMANCE_CYCLE_STATUSES = ['enabled', 'in_progress'];
 
-export function pendingPerformanceMembers(
-  members: { employeeId?: string }[],
-  evaluatedEmployeeIds: Iterable<string>,
-) {
-  const evaluated = new Set(evaluatedEmployeeIds);
-  return members.filter(
-    (member) => member.employeeId && !evaluated.has(member.employeeId),
-  );
+interface PerformanceProgress {
+  evaluatedCount: number;
+  totalExpected: number;
+  pendingEmployeeIds: string[];
+  coverageEvaluationIds: string[];
 }
 
 @Injectable()
@@ -465,47 +502,119 @@ export class SupabaseDataService {
   }
 
   async getEvaluationMembers(teamId: string) {
-    const team = await this.resolveV2Team(teamId);
-    const [members, evaluable] = await Promise.all([
-      this.getEmployeeByTeam(teamId),
-      this.findEvaluableMembers(team.id),
-    ]);
-    const ids = new Set(evaluable.map((member) => member.employeeId));
-    return members.map((member) => ({
-      ...member,
-      evaluable: ids.has(member.employeeId),
-    }));
+    return this.findEvaluationMembers(await this.resolveV2Team(teamId));
   }
 
-  private async findEvaluableMembers(teamId: string) {
+  private async findEvaluationMembers(
+    team: TeamSummaryRow,
+    coverageEmployeeIds?: string[],
+  ): Promise<EvaluationMember[]> {
     const [employees, leaders] = await Promise.all([
-      this.organization.findActiveTeamMemberIds(teamId),
-      this.organization.findTeamLeaders(teamId),
+      this.organization.findActiveTeamMemberIds(team.id),
+      this.organization.findTeamLeaders(team.id),
     ]);
-    const members = await this.getV2Personnel(employees);
-    return members.filter(
-      (member) =>
-        member.role !== 'Admin' &&
-        !hasTeamLeaderRole(leaders, member.employeeId ?? null, [
-          'ARCHITECT',
-          'SCRUM_MASTER',
-        ]),
+    const leaderRoles = new Map<string, TeamLeaderRole>();
+    if (leaders.scrumMaster)
+      leaderRoles.set(leaders.scrumMaster.id, 'SCRUM_MASTER');
+    if (leaders.architect) leaderRoles.set(leaders.architect.id, 'ARCHITECT');
+    const direct = new Set(employees);
+    const members = await this.getV2Personnel(
+      coverageEmployeeIds
+        ? [...new Set(coverageEmployeeIds)].filter(
+            (id) => !direct.has(id) && !leaderRoles.has(id),
+          )
+        : [...new Set([...employees, ...leaderRoles.keys()])],
     );
+    const covered = new Set(coverageEmployeeIds);
+    return members.map((member) => {
+      const isScrumMaster = member.role === 'Scrum Master';
+      const leaderRole = isScrumMaster
+        ? 'SCRUM_MASTER'
+        : (leaderRoles.get(member.employeeId!) ?? null);
+      const eligible =
+        member.status === 'activo' &&
+        !['Admin', 'Pasante', 'Creador de Bienestar'].includes(
+          member.role ?? '',
+        );
+      const isDirect = direct.has(member.employeeId!);
+      const evaluable =
+        eligible &&
+        isDirect &&
+        !leaderRole &&
+        (team.code === POOL_TEAM_CODE ||
+          ['Arquitecto', 'Ingeniero de Software', 'Ingeniero de QA'].includes(
+            member.role ?? '',
+          ));
+      const optional =
+        eligible &&
+        !evaluable &&
+        (leaderRoles.has(member.employeeId!) ||
+          (isDirect && isScrumMaster) ||
+          covered.has(member.employeeId!));
+      return { ...member, evaluable, optional, leaderRole };
+    });
   }
 
-  private resolveEvaluatedMember(
-    members: Awaited<ReturnType<SupabaseDataService['findEvaluableMembers']>>,
-    name: string,
+  private assertEvaluationTarget(
+    member: EvaluationMember | undefined,
+    user: AuthenticatedUser,
+    allowOptional: boolean,
   ) {
-    const matches = members.filter(
-      (member) => member.name?.toLowerCase() === name.toLowerCase(),
-    );
-    if (matches.length !== 1 || !matches[0].employeeId) {
+    if (member?.employeeId && user.employeeId === member.employeeId) {
+      throw new BadRequestException('No puedes evaluarte a ti mismo');
+    }
+    if (!member?.employeeId || (!member.evaluable && !member.optional)) {
       throw new BadRequestException(
         'El integrante indicado no es evaluable en este equipo',
       );
     }
-    return matches[0].employeeId;
+    if (!member.evaluable && !allowOptional) {
+      throw new ForbiddenException('Solo un Admin puede evaluar a un líder');
+    }
+    return {
+      employeeId: member.employeeId,
+      countsTowardCycle: member.evaluable,
+    };
+  }
+
+  private async resolveEvaluationTarget(
+    team: TeamSummaryRow,
+    name: string,
+    user: AuthenticatedUser,
+  ) {
+    const members = await this.findEvaluationMembers(team);
+    if (
+      user.role !== 'Admin' &&
+      (team.code === POOL_TEAM_CODE ||
+        !members.some(
+          (member) =>
+            member.employeeId === user.employeeId &&
+            member.leaderRole === 'ARCHITECT',
+        ))
+    ) {
+      throw new ForbiddenException(
+        'Solo el Arquitecto designado o un Admin puede evaluar',
+      );
+    }
+    const matches = members.filter(
+      (member) => member.name?.toLowerCase() === name.toLowerCase(),
+    );
+    return {
+      ...this.assertEvaluationTarget(
+        matches.length === 1 ? matches[0] : undefined,
+        user,
+        user.role === 'Admin',
+      ),
+    };
+  }
+
+  private evaluationAuthor(user: AuthenticatedUser): string {
+    if (!user.employeeId) {
+      throw new ForbiddenException(
+        'El evaluador no tiene un empleado asociado',
+      );
+    }
+    return user.employeeId;
   }
 
   private async getV2Personnel(employeeIds?: string[]): Promise<Personnel[]> {
@@ -1366,26 +1475,110 @@ export class SupabaseDataService {
     return { ok: true, version: nextVersion, created: true };
   }
 
-  async savePerformanceEvaluation(data: CreatePerformanceEvaluationDto) {
-    const database = this.supabaseClient.getV2Client();
+  async savePerformanceEvaluation(
+    data: CreatePerformanceEvaluationDto,
+    user: AuthenticatedUser,
+  ) {
     const team = await this.resolveV2Team(data.teamId);
     this.assertTeamActive(team);
-    const cycle = await this.findActivePerformanceCycle(team.id);
-    if (!cycle)
-      throw new Error(
-        `No active performance cycle was found for team ${data.teamId}`,
-      );
+    const [reference] = await this.findPerformanceReferenceCycles(team.id);
+    const cycle = this.requirePerformanceReference(reference, data.cycleId);
 
-    const evaluable = await this.findEvaluableMembers(team.id);
-    const employeeId = this.resolveEvaluatedMember(
-      evaluable,
+    const target = await this.resolveEvaluationTarget(
+      team,
       data.engineerName,
+      user,
     );
-    const evaluator = await this.resolveV2EmployeeByName(data.evaluatorName);
-    const templateVersionId =
-      await this.getLatestTemplateVersion('performance');
+    const targetWasRequired = target.countsTowardCycle;
+    if (cycle.status === 'completed' && targetWasRequired) {
+      if (team.code !== POOL_TEAM_CODE) {
+        throw new ConflictException('El ciclo de Desempeño ya está cerrado');
+      }
+      target.countsTowardCycle = false;
+    }
+    return this.writePerformanceEvaluation(
+      data,
+      team,
+      cycle,
+      this.evaluationAuthor(user),
+      {
+        ...target,
+        generalPoolEvaluation:
+          team.code === POOL_TEAM_CODE && targetWasRequired,
+      },
+    );
+  }
+
+  private requirePerformanceReference(
+    cycle: PerformanceCycleRow | undefined,
+    cycleId: string,
+  ) {
+    if (!cycle) {
+      throw new ConflictException(
+        'No hay un ciclo de Desempeño habilitado para este equipo',
+      );
+    }
+    if (cycleId.toLowerCase() !== cycle.id) {
+      throw new ConflictException(
+        'El ciclo de Desempeño ya no es el ciclo de referencia',
+      );
+    }
+    return cycle;
+  }
+
+  private coverageWindowStart(previous?: PerformanceCycleRow) {
+    if (!previous) return null;
+    const createdDate = panamaDate(new Date(previous.created_at));
+    return previous.period_start < createdDate
+      ? previous.period_start
+      : createdDate;
+  }
+
+  private async writePerformanceEvaluation(
+    data: PerformanceEvaluationAnswersDto,
+    team: TeamSummaryRow,
+    cycle: PerformanceCycleRow,
+    evaluatorId: string,
+    target: {
+      employeeId: string;
+      countsTowardCycle: boolean;
+      generalPoolEvaluation?: boolean;
+    },
+    coverageId?: string,
+  ) {
+    const { employeeId, countsTowardCycle, generalPoolEvaluation } = target;
+    const database = this.supabaseClient.getV2Client();
+    const evaluations = (
+      await this.getPerformanceCycleEvaluations(cycle.id)
+    ).filter((row) => row.employee_id === employeeId);
+    const duplicateMessage =
+      countsTowardCycle || coverageId || generalPoolEvaluation
+        ? 'El integrante ya fue evaluado en este ciclo'
+        : 'Ya registraste una evaluación opcional para esta persona en este ciclo';
+    if (
+      evaluations.some(
+        (row) =>
+          coverageId ||
+          ((!row.metadata?.coverageTeamId || team.code !== POOL_TEAM_CODE) &&
+            (generalPoolEvaluation
+              ? row.team_id === team.id &&
+                (row.counts_toward_cycle ||
+                  row.metadata?.generalPoolAfterClose === true)
+              : row.metadata?.coverageId ||
+                (countsTowardCycle
+                  ? row.counts_toward_cycle
+                  : !row.counts_toward_cycle &&
+                    row.evaluator_id === evaluatorId))),
+      )
+    ) {
+      throw new ConflictException(duplicateMessage);
+    }
+
     let evaluationNumber = data.evaluationNumber;
-    if (!evaluationNumber) {
+    if (
+      !evaluationNumber ||
+      evaluations.some((row) => row.evaluation_number === evaluationNumber)
+    ) {
       const { data: previous, error: previousError } = await database
         .from('performance_evaluations')
         .select('evaluation_number')
@@ -1395,42 +1588,15 @@ export class SupabaseDataService {
         .limit(1)
         .maybeSingle();
       if (previousError) throw previousError;
-      evaluationNumber = (previous?.evaluation_number ?? 0) + 1;
+      evaluationNumber =
+        Math.max(
+          Number(previous?.evaluation_number ?? 0),
+          ...evaluations.map((row) => row.evaluation_number),
+        ) + 1;
     }
 
-    const evaluations = await this.getPerformanceCycleEvaluations(cycle.id);
-    const evaluated = new Set(evaluations.map((row) => row.employee_id));
-    if (evaluated.has(employeeId)) {
-      throw new ConflictException(
-        'El integrante ya fue evaluado en este ciclo',
-      );
-    }
-    // La RPC cuenta filas, incluidos los duplicados históricos. Cada integrante pendiente suma una fila.
-    const pending = pendingPerformanceMembers(evaluable, evaluated);
-    // El trigger usa now() de PostgreSQL. El filtro conserva los microsegundos del valor leído.
-    const updatedAt = new Date(
-      Math.max(Date.now(), Date.parse(cycle.updated_at) + 1),
-    ).toISOString();
-    const { data: updatedCycle, error: updateError } = await database
-      .from('performance_cycles')
-      .update({
-        expected_evaluations: evaluations.length + pending.length,
-        updated_at: updatedAt,
-      })
-      .eq('id', cycle.id)
-      .eq('completed_evaluations', cycle.completed_evaluations)
-      .eq('updated_at', cycle.updated_at)
-      .in('status', ['enabled', 'in_progress'])
-      .select('id')
-      .maybeSingle();
-    if (updateError) throw updateError;
-    if (!updatedCycle) {
-      throw new ConflictException(
-        'El ciclo cambió mientras se guardaba la evaluación. Vuelve a intentarlo.',
-      );
-    }
-
-    // shortcut: otro guardado puede leer la versión nueva entre el UPDATE y la RPC. Unificar en una transacción si se puede cambiar la RPC.
+    const templateVersionId =
+      await this.getLatestTemplateVersion('performance');
     const { data: evaluationId, error } = await database.rpc(
       'save_performance_evaluation',
       {
@@ -1438,9 +1604,13 @@ export class SupabaseDataService {
           cycleId: cycle.id,
           teamId: team.id,
           employeeId,
-          evaluatorId: evaluator.id,
+          evaluatorId,
           templateVersionId,
           evaluationNumber,
+          countsTowardCycle,
+          generalPoolEvaluation,
+          cycleVersion: cycle.updated_at,
+          coverageId,
           period: data.period,
           answers: data.answers,
           achievements: data.achievements,
@@ -1450,28 +1620,360 @@ export class SupabaseDataService {
         },
       },
     );
-    if (error) throw teamExceptionFromSupabase(error) ?? error;
+    if (error) {
+      if (error.code === 'PT403') throw new ForbiddenException(error.message);
+      if (error.code === '23505') {
+        throw new ConflictException(
+          error.details === 'EVALUATION_DUPLICATE'
+            ? duplicateMessage
+            : 'El número de evaluación ya está en uso en este ciclo. Vuelve a intentarlo.',
+        );
+      }
+      throw teamExceptionFromSupabase(error) ?? error;
+    }
     return { ok: true, evaluationId, evaluationNumber };
+  }
+
+  async getPoolEvaluationDetails(
+    viewer: AuthenticatedUser,
+    members: EvaluationMember[],
+  ) {
+    if (viewer.role !== 'Admin') {
+      throw new ForbiddenException(
+        'Solo un Admin puede consultar las evaluaciones del Pool',
+      );
+    }
+    const pool = await this.resolveV2Team(POOL_TEAM_CODE);
+    const database = this.supabaseClient.getV2Client();
+    const [cycle, previous] = await this.findPerformanceReferenceCycles(
+      pool.id,
+    );
+    const [progress, periods] = await Promise.all([
+      this.getPerformanceProgress(pool.id, cycle?.id ?? null),
+      readEvaluationCoveragePeriods(
+        database,
+        this.coverageWindowStart(previous),
+        panamaDate(),
+      ),
+    ]);
+    const memberIds = new Set(members.map((member) => member.employeeId));
+    const [coverages, coverageEvaluations, activeEnablement] =
+      await Promise.all([
+        mapEvaluationCoverages(
+          database,
+          periods.filter((row) => memberIds.has(row.employee_id)),
+          (id) => this.findTeamLeaders(id),
+        ),
+        progress.coverageEvaluationIds.length
+          ? this.readPerformanceHistory(
+              database
+                .from('performance_evaluations')
+                .select('*')
+                .in('id', progress.coverageEvaluationIds)
+                .order('evaluated_at'),
+              true,
+            )
+          : [],
+        cycle ? this.mapPerformanceCycleWithAdmin(pool, cycle, progress) : null,
+      ]);
+    return {
+      activeEnablement,
+      coverages,
+      coverageEvaluations,
+      pendingEmployeeIds: progress.pendingEmployeeIds,
+    };
+  }
+
+  private async resolveCoverageEvaluationTeam(teamId: string) {
+    const { data: team, error } = await this.supabaseClient
+      .getV2Client()
+      .from('teams')
+      .select('id,code,name,status')
+      .eq('id', teamId)
+      .is('deleted_at', null)
+      .maybeSingle<TeamStatusRow>();
+    if (error) throw error;
+    if (!team) throw new NotFoundException('No existe el equipo destino');
+    if (team.code === POOL_TEAM_CODE)
+      throw new BadRequestException(
+        'Indica un equipo destino distinto del Pool',
+      );
+    this.assertTeamActive(team);
+    return team;
+  }
+
+  async getCoverageEvaluationContext(
+    teamId: string,
+    viewer: AuthenticatedUser,
+  ) {
+    const team = await this.resolveCoverageEvaluationTeam(teamId);
+    const [cycle, previous] = await this.findPerformanceReferenceCycles(
+      team.id,
+    );
+    const teamInfo = { id: team.id, code: team.code, name: team.name };
+    if (!cycle) {
+      return {
+        team: teamInfo,
+        isPool: false,
+        activeEnablement: null,
+        members: [],
+        coverages: [],
+        history: [],
+      };
+    }
+    const database = this.supabaseClient.getV2Client();
+    const periods = await readEvaluationCoveragePeriods(
+      database,
+      this.coverageWindowStart(previous),
+      panamaDate(),
+      team.id,
+    );
+    const candidates = await this.findEvaluationMembers(
+      team,
+      periods.map((row) => row.employee_id),
+    );
+    const members = candidates.filter(
+      (member) =>
+        member.optional &&
+        member.employeeId !== viewer.employeeId &&
+        (!member.leaderRole || viewer.role === 'Admin'),
+    );
+    const memberIds = members.map((member) => member.employeeId!);
+    const [activeEnablement, coverages] = await Promise.all([
+      this.mapPerformanceCycleWithAdmin(team, cycle),
+      mapEvaluationCoverages(
+        database,
+        periods.filter((row) => memberIds.includes(row.employee_id)),
+        (id) => this.findTeamLeaders(id),
+      ),
+    ]);
+    if (!memberIds.length)
+      return {
+        team: teamInfo,
+        isPool: false,
+        activeEnablement,
+        members: [],
+        coverages,
+        history: [],
+      };
+
+    const summaries = await this.readPerformanceEvaluationSummaries(memberIds);
+    const isAdmin = viewer.role === 'Admin';
+    const visibleSummaries = summaries.filter((row) => {
+      if (!isAdmin && row.leader_evaluation) return false;
+      const poolEvaluation =
+        row.team.code === POOL_TEAM_CODE && !row.coverage_team_id;
+      return (
+        row.coverage_id ||
+        ((row.team.id === team.id || poolEvaluation) &&
+          (isAdmin ||
+            row.counts_toward_cycle ||
+            (poolEvaluation && row.general_pool_after_close)))
+      );
+    });
+
+    const historyIds = visibleSummaries
+      .filter((row) => isAdmin || row.evaluator_id === viewer.employeeId)
+      .map((row) => row.id);
+    const history = historyIds.length
+      ? await this.readPerformanceHistory(
+          database
+            .from('performance_evaluations')
+            .select('*')
+            .in('id', historyIds)
+            .order('evaluated_at'),
+          true,
+        )
+      : [];
+    return {
+      team: teamInfo,
+      isPool: false,
+      activeEnablement,
+      coverages,
+      history,
+      members: members.map((member) => ({
+        ...member,
+        evaluatedInCycle: summaries.some(
+          (row) =>
+            row.employee_id === member.employeeId && row.cycle_id === cycle.id,
+        ),
+        evaluations: visibleSummaries
+          .filter((row) => row.employee_id === member.employeeId)
+          .map((row) => this.mapPerformanceEvaluationSummary(row, viewer)),
+      })),
+    };
+  }
+
+  async getPerformanceContextMembers(
+    teamId: string,
+    viewer: AuthenticatedUser,
+  ) {
+    const team = await this.resolveV2Team(teamId);
+    const members = await this.findEvaluationMembers(team);
+    const summaries = await this.readPerformanceEvaluationSummaries(
+      members
+        .filter((member) => member.evaluable)
+        .map((member) => member.employeeId!),
+      team.id,
+    );
+    return members.map((member) => ({
+      ...member,
+      evaluations: summaries
+        .filter(
+          (row) =>
+            row.employee_id === member.employeeId &&
+            (viewer.role === 'Admin' || !row.leader_evaluation),
+        )
+        .map((row) => this.mapPerformanceEvaluationSummary(row, viewer)),
+    }));
+  }
+
+  private async readPerformanceEvaluationSummaries(
+    memberIds: string[],
+    coverageTeamId?: string,
+  ) {
+    if (!memberIds.length) return [];
+    let query = this.supabaseClient
+      .getV2Client()
+      .from('performance_evaluations')
+      .select(
+        'id,employee_id,evaluator_id,cycle_id,evaluated_at,counts_toward_cycle,coverage_id:metadata->>coverageId,coverage_team_id:metadata->>coverageTeamId,general_pool_after_close:metadata->generalPoolAfterClose,leader_evaluation:metadata->leaderEvaluation,evaluator:employees!performance_evaluations_evaluator_id_fkey(full_name),team:teams!performance_evaluations_team_id_fkey(id,code,name)',
+      )
+      .in('employee_id', memberIds);
+    if (coverageTeamId)
+      query = query
+        .eq('team_id', coverageTeamId)
+        .not('metadata->>coverageId', 'is', null);
+    const { data, error } = await query
+      .order('evaluated_at', { ascending: false })
+      .returns<PerformanceEvaluationSummaryRow[]>();
+    if (error) throw error;
+    return data ?? [];
+  }
+
+  private mapPerformanceEvaluationSummary(
+    row: PerformanceEvaluationSummaryRow,
+    viewer: AuthenticatedUser,
+  ) {
+    return {
+      date: row.evaluated_at,
+      evaluatorName: row.evaluator?.full_name ?? '',
+      team: { id: row.team.id, code: row.team.code, name: row.team.name },
+      own: viewer.employeeId === row.evaluator_id,
+    };
+  }
+
+  async saveCoverageEvaluation(
+    teamId: string,
+    data: CreateCoverageEvaluationDto,
+    user: AuthenticatedUser,
+  ) {
+    const team = await this.resolveCoverageEvaluationTeam(teamId);
+    const [reference, previous] = await this.findPerformanceReferenceCycles(
+      team.id,
+    );
+    const cycle = this.requirePerformanceReference(reference, data.cycleId);
+    const periods = await readEvaluationCoveragePeriods(
+      this.supabaseClient.getV2Client(),
+      this.coverageWindowStart(previous),
+      panamaDate(),
+      team.id,
+      data.employeeId,
+    );
+    const coverage = periods[periods.length - 1];
+    if (!coverage) {
+      throw new ForbiddenException(
+        'El reemplazo no tiene cobertura elegible en este equipo',
+      );
+    }
+    const [member] = await this.findEvaluationMembers(team, [
+      coverage.employee_id,
+    ]);
+    if (member?.leaderRole && user.role !== 'Admin') {
+      throw new ForbiddenException('Solo un Admin puede evaluar a un líder');
+    }
+    if (
+      !member &&
+      (await this.getPerformanceCycleEvaluations(cycle.id)).some(
+        (row) => row.employee_id === coverage.employee_id,
+      )
+    ) {
+      throw new ConflictException(
+        'El integrante ya fue evaluado en este ciclo',
+      );
+    }
+    const target = this.assertEvaluationTarget(member, user, true);
+    return this.writePerformanceEvaluation(
+      data,
+      team,
+      cycle,
+      this.evaluationAuthor(user),
+      target,
+      coverage.id,
+    );
   }
 
   private async getPerformanceCycleEvaluations(cycleId: string) {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from('performance_evaluations')
-      .select('employee_id')
+      .select(
+        'team_id,employee_id,evaluator_id,evaluation_number,counts_toward_cycle,metadata',
+      )
       .eq('cycle_id', cycleId);
     if (error) throw error;
-    return data ?? [];
+    return (data ?? []) as Pick<
+      PerformanceEvaluationRow,
+      | 'team_id'
+      | 'employee_id'
+      | 'evaluator_id'
+      | 'evaluation_number'
+      | 'counts_toward_cycle'
+      | 'metadata'
+    >[];
   }
 
-  async getPerformanceHistory(teamId: string, includeCycleId = false) {
+  async getPerformanceHistory(
+    teamId: string,
+    includeCycleId = false,
+    viewer?: AuthenticatedUser,
+  ) {
     const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(teamId);
-    const { data: evaluations, error } = await database
+    let query = database
       .from('performance_evaluations')
       .select('*')
-      .eq('team_id', team.id)
-      .order('evaluated_at', { ascending: true });
+      .eq('team_id', team.id);
+    if (viewer?.role !== 'Admin') {
+      const evaluatorId = viewer?.employeeId;
+      const fixedMemberIds = evaluatorId
+        ? await this.organization.findActiveTeamMemberIds(team.id)
+        : [];
+      const regular =
+        'and(counts_toward_cycle.eq.true,metadata->>coverageId.is.null)';
+      query = fixedMemberIds.length
+        ? query.or(
+            `${regular},and(metadata->>coverageId.not.is.null,evaluator_id.eq.${evaluatorId},employee_id.in.(${fixedMemberIds.join(',')}))`,
+          )
+        : query
+            .eq('counts_toward_cycle', true)
+            .is('metadata->>coverageId', null);
+    }
+    return this.readPerformanceHistory(
+      query.order('evaluated_at'),
+      includeCycleId,
+      team,
+    );
+  }
+
+  private async readPerformanceHistory(
+    query: PromiseLike<{ data: unknown; error: unknown }>,
+    includeCycleId: boolean,
+    team?: TeamSummaryRow,
+  ) {
+    const database = this.supabaseClient.getV2Client();
+    const { data, error } = await query;
+    const evaluations = data as PerformanceEvaluationRow[] | null;
     if (error) throw error;
     if (!evaluations?.length) return [];
 
@@ -1484,13 +1986,27 @@ export class SupabaseDataService {
     const [
       { data: employees, error: employeeError },
       { data: answers, error: answerError },
+      { data: teams, error: teamError },
     ] = await Promise.all([
       database.from('employees').select('id,full_name').in('id', employeeIds),
       database
         .from('performance_answers')
         .select('*')
         .in('evaluation_id', evaluationIds),
+      team
+        ? Promise.resolve({ data: [team], error: null })
+        : database
+            .from('teams')
+            .select('id,code,name')
+            .in('id', [...new Set(evaluations.map((row) => row.team_id))]),
     ]);
+    if (teamError) throw teamError;
+    const teamsById = new Map(
+      (teams ?? []).map(
+        ({ id, code, name }) => [id, { id, code, name }] as const,
+      ),
+    );
+
     if (employeeError) throw employeeError;
     if (answerError) throw answerError;
     const names = new Map(
@@ -1501,7 +2017,6 @@ export class SupabaseDataService {
       Record<string, { score: number; comment: string }>
     >();
     const answerRows = (answers ?? []) as PerformanceAnswerRow[];
-    const evaluationRows = evaluations as PerformanceEvaluationRow[];
     for (const answer of answerRows) {
       const current = answersByEvaluation.get(answer.evaluation_id) ?? {};
       current[answer.question_key] = {
@@ -1510,12 +2025,19 @@ export class SupabaseDataService {
       };
       answersByEvaluation.set(answer.evaluation_id, current);
     }
-    return evaluationRows.map((row) => ({
+    return evaluations.map((row) => ({
       id: row.id,
       ...(includeCycleId ? { cycleId: row.cycle_id } : {}),
-      teamId: team.code,
+      teamId: team?.code ?? teamsById.get(row.team_id)?.code ?? row.team_id,
+      ...(row.metadata?.coverageId
+        ? {
+            coverageId: row.metadata.coverageId,
+            coverageTeam: teamsById.get(row.team_id) ?? null,
+          }
+        : {}),
       employeeId: row.employee_id,
       evaluationNumber: row.evaluation_number,
+      countsTowardCycle: row.counts_toward_cycle,
       engineerName: names.get(row.employee_id) ?? '',
       evaluatorName: names.get(row.evaluator_id) ?? '',
       period: row.period,
@@ -1528,20 +2050,26 @@ export class SupabaseDataService {
     }));
   }
 
-  async saveOtoEvaluation(data: CreateOtoEvaluationDto) {
+  async saveOtoEvaluation(
+    data: CreateOtoEvaluationDto,
+    user: AuthenticatedUser,
+  ) {
     const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(data.teamId);
     this.assertTeamActive(team);
-    const evaluable = await this.findEvaluableMembers(team.id);
-    const employeeId = this.resolveEvaluatedMember(
-      evaluable,
-      data.engineerName,
-    );
-    const evaluator = await this.resolveV2EmployeeByName(data.evaluatorName);
+    const { employeeId, countsTowardCycle } =
+      await this.resolveEvaluationTarget(team, data.engineerName, user);
+    const evaluatorId = this.evaluationAuthor(user);
     const templateVersionId = await this.getLatestTemplateVersion('one_to_one');
-    const sprintNumbers = [...data.period.matchAll(/Sprint\s+(\d+)/gi)].map(
-      (match) => Number(match[1]),
-    );
+    const onDemand = team.code === POOL_TEAM_CODE || !countsTowardCycle;
+    const sprintNumbers = onDemand
+      ? []
+      : [...data.period.matchAll(/Sprint\s+(\d+)/gi)].map((match) =>
+          Number(match[1]),
+        );
+    if (!onDemand && !data.summary) {
+      throw new BadRequestException('El resumen de métricas es obligatorio');
+    }
     let sprintFromId: string | null = null;
     let sprintToId: string | null = null;
     if (sprintNumbers.length >= 2) {
@@ -1557,8 +2085,8 @@ export class SupabaseDataService {
       sprintFromId = sprintByNumber.get(sprintNumbers[0]) ?? null;
       sprintToId = sprintByNumber.get(sprintNumbers[1]) ?? null;
       if (!sprintFromId || !sprintToId) {
-        throw new Error(
-          `Sprint range not found for team ${data.teamId}: ${data.period}`,
+        throw new BadRequestException(
+          'No se encontró el rango de sprints indicado',
         );
       }
     }
@@ -1570,6 +2098,7 @@ export class SupabaseDataService {
         .select('evaluation_number')
         .eq('team_id', team.id)
         .eq('employee_id', employeeId)
+        .eq('counts_toward_cycle', countsTowardCycle)
         .order('evaluation_number', { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -1582,31 +2111,40 @@ export class SupabaseDataService {
       .insert({
         team_id: team.id,
         employee_id: employeeId,
-        evaluator_id: evaluator.id,
+        evaluator_id: evaluatorId,
+        counts_toward_cycle: countsTowardCycle,
         template_version_id: templateVersionId,
         sprint_from_id: sprintFromId,
         sprint_to_id: sprintToId,
         evaluation_number: evaluationNumber,
         period: data.period,
-        summary: data.summary,
+        summary: onDemand ? {} : data.summary,
         final_synthesis: data.finalSummary,
         reflection_answers: data.reflectionQuestions,
         soft_skill_answers: data.softSkills,
       })
       .select('id')
       .single();
+    if (error?.code === '23505') {
+      throw new ConflictException(
+        'El número de sesión de One to One ya está en uso para este integrante',
+      );
+    }
     if (error) throw teamExceptionFromSupabase(error) ?? error;
     return { ok: true, sessionId: session.id, evaluationNumber };
   }
 
-  async getOtoHistory(teamId: string) {
+  async getOtoHistory(teamId: string, viewer?: AuthenticatedUser) {
     const database = this.supabaseClient.getV2Client();
     const team = await this.resolveV2Team(teamId);
-    const { data: sessions, error } = await database
+    const query = database
       .from('one_to_one_sessions')
       .select('*')
-      .eq('team_id', team.id)
-      .order('evaluated_at', { ascending: true });
+      .eq('team_id', team.id);
+    if (viewer?.role !== 'Admin') query.eq('counts_toward_cycle', true);
+    const { data: sessions, error } = await query.order('evaluated_at', {
+      ascending: true,
+    });
     if (error) throw error;
     if (!sessions?.length) return [];
     const employeeIds = [
@@ -1628,6 +2166,7 @@ export class SupabaseDataService {
       teamId: team.code,
       employeeId: row.employee_id,
       evaluationNumber: row.evaluation_number,
+      countsTowardCycle: row.counts_toward_cycle,
       engineerName: names.get(row.employee_id) ?? '',
       evaluatorName: names.get(row.evaluator_id) ?? '',
       period: row.period,
@@ -1655,7 +2194,7 @@ export class SupabaseDataService {
       if (error) throw error;
       if (data) return data as TeamStatusRow;
     }
-    throw new Error(`Team not found: ${teamIdOrName}`);
+    throw new NotFoundException(`No existe el equipo ${teamIdOrName}`);
   }
 
   private assertTeamActive(team: Pick<TeamStatusRow, 'name' | 'status'>): void {
@@ -1729,71 +2268,36 @@ export class SupabaseDataService {
     return version.id;
   }
 
-  async enablePerformance(teamId: string, adminName: string) {
+  async enablePerformance(
+    teamId: string,
+    user: AuthenticatedUser,
+    confirmNew = false,
+    cycleId?: string,
+  ) {
+    if (confirmNew && !cycleId)
+      throw new BadRequestException('cycleId es obligatorio al confirmar');
     const team = await this.resolveV2Team(teamId);
     this.assertTeamActive(team);
-    const existingCycle = await this.findActivePerformanceCycle(team.id);
-    const evaluations = existingCycle
-      ? await this.getPerformanceCycleEvaluations(existingCycle.id)
-      : [];
-    if (existingCycle && !evaluations.length) {
-      return this.mapPerformanceCycleWithAdmin(team, existingCycle);
+    const [reference] = cycleId
+      ? []
+      : await this.findPerformanceReferenceCycles(team.id);
+    if (reference && !confirmNew)
+      return this.mapPerformanceCycleWithAdmin(team, reference);
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('enable_performance_cycle', {
+        p_team_id: team.id,
+        p_admin_id: this.evaluationAuthor(user),
+        p_reference_id: cycleId ?? null,
+        p_confirm_new: confirmNew,
+      });
+    if (error) {
+      if (error.code === 'PT403') throw new ForbiddenException(error.message);
+      throw teamExceptionFromSupabase(error) ?? error;
     }
-
-    const expectedEmployees = await this.findEvaluableMembers(team.id);
-    if (
-      existingCycle &&
-      pendingPerformanceMembers(
-        expectedEmployees,
-        evaluations.map((row) => row.employee_id),
-      ).length
-    ) {
-      return this.mapPerformanceCycleWithAdmin(team, existingCycle);
-    }
-
-    const database = this.supabaseClient.getV2Client();
-    const administrator = await this.resolveV2EmployeeByName(adminName);
-    const enabledAt = new Date().toISOString();
-    if (existingCycle) {
-      const { data: closedCycle, error: closeError } = await database
-        .from('performance_cycles')
-        .update({
-          status: 'completed',
-          completed_evaluations: evaluations.length,
-          expected_evaluations: evaluations.length,
-          completed_at: enabledAt,
-          period_end: enabledAt.slice(0, 10),
-          updated_at: enabledAt,
-        })
-        .eq('id', existingCycle.id)
-        .eq('updated_at', existingCycle.updated_at)
-        .in('status', ['enabled', 'in_progress'])
-        .select('id')
-        .maybeSingle();
-      if (closeError) throw closeError;
-      if (!closedCycle) {
-        throw new ConflictException(
-          'El ciclo cambió mientras se habilitaba la evaluación. Vuelve a intentarlo.',
-        );
-      }
-    }
-
-    const { data: cycle, error } = await database
-      .from('performance_cycles')
-      .insert({
-        team_id: team.id,
-        name: `Performance Cycle ${enabledAt}`,
-        period_start: enabledAt.slice(0, 10),
-        period_end: null,
-        status: 'enabled',
-        expected_evaluations: expectedEmployees.length,
-        completed_evaluations: 0,
-        enabled_by: administrator.id,
-      })
-      .select('*')
-      .single<PerformanceCycleRow>();
-    if (error) throw teamExceptionFromSupabase(error) ?? error;
-    return this.mapV2Enablement(cycle, team, administrator);
+    return data
+      ? this.mapPerformanceCycleWithAdmin(team, data as PerformanceCycleRow)
+      : null;
   }
 
   async getPerformanceEnablements(teamId?: string, includeCycleStatus = false) {
@@ -1802,7 +2306,8 @@ export class SupabaseDataService {
     let query = database
       .from('performance_cycles')
       .select('*')
-      .order('created_at', { ascending: false });
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false });
     if (selectedTeam) query = query.eq('team_id', selectedTeam.id);
     const { data: cycles, error } = await query;
     if (error) throw error;
@@ -1816,7 +2321,11 @@ export class SupabaseDataService {
       { data: teams, error: teamError },
       { data: administrators, error: adminError },
     ] = await Promise.all([
-      database.from('teams').select('id,code,name').in('id', teamIds),
+      database
+        .from('teams')
+        .select('id,code,name')
+        .in('id', teamIds)
+        .returns<TeamSummaryRow[]>(),
       adminIds.length
         ? database.from('employees').select('id,full_name').in('id', adminIds)
         : Promise.resolve({ data: [], error: null }),
@@ -1829,39 +2338,79 @@ export class SupabaseDataService {
         (employee) => [employee.id, employee] as const,
       ),
     );
-    return (cycles as PerformanceCycleRow[]).map((cycle) => ({
-      ...this.mapV2Enablement(
-        cycle,
-        teamsById.get(cycle.team_id),
-        cycle.enabled_by ? adminsById.get(cycle.enabled_by) : undefined,
-      ),
-      ...(includeCycleStatus ? { cycleStatus: cycle.status } : {}),
-    }));
+    const referenceIds = new Map<string, string>();
+    return Promise.all(
+      (cycles as PerformanceCycleRow[]).map(async (cycle) => {
+        const team = teamsById.get(cycle.team_id);
+        if (
+          !referenceIds.has(cycle.team_id) &&
+          !['draft', 'cancelled'].includes(cycle.status)
+        ) {
+          referenceIds.set(cycle.team_id, cycle.id);
+        }
+        const progress =
+          referenceIds.get(cycle.team_id) === cycle.id
+            ? await this.getReferenceProgress(cycle, team?.code)
+            : undefined;
+        return {
+          ...this.mapV2Enablement(
+            cycle,
+            team,
+            cycle.enabled_by ? adminsById.get(cycle.enabled_by) : undefined,
+            progress,
+          ),
+          ...(includeCycleStatus ? { cycleStatus: cycle.status } : {}),
+        };
+      }),
+    );
   }
 
   async getActiveEnablement(teamId: string) {
     const team = await this.resolveV2Team(teamId);
-    const cycle = await this.findActivePerformanceCycle(team.id);
+    const [cycle] = await this.findPerformanceReferenceCycles(team.id);
     return cycle ? this.mapPerformanceCycleWithAdmin(team, cycle) : null;
   }
 
-  private async findActivePerformanceCycle(teamId: string) {
+  private async findPerformanceReferenceCycles(teamId: string) {
     const { data, error } = await this.supabaseClient
       .getV2Client()
-      .from('performance_cycles')
-      .select('*')
-      .eq('team_id', teamId)
-      .in('status', OPEN_PERFORMANCE_CYCLE_STATUSES)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle<PerformanceCycleRow>();
+      .rpc('performance_reference_cycles', { p_team_id: teamId });
     if (error) throw error;
-    return data;
+    return (data ?? []) as PerformanceCycleRow[];
+  }
+
+  private async getPerformanceProgress(
+    teamId: string,
+    cycleId: string | null,
+  ): Promise<PerformanceProgress> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('performance_cycle_progress', {
+        p_team_id: teamId,
+        p_cycle_id: cycleId,
+      });
+    if (error) throw error;
+    return data as PerformanceProgress;
+  }
+
+  async getPerformanceProgressForTeam(teamCode: string) {
+    const team = await this.resolveV2Team(teamCode);
+    return this.getPerformanceProgress(team.id, null);
+  }
+
+  private getReferenceProgress(cycle: PerformanceCycleRow, teamCode?: string) {
+    if (
+      teamCode === POOL_TEAM_CODE ||
+      OPEN_PERFORMANCE_CYCLE_STATUSES.includes(cycle.status)
+    ) {
+      return this.getPerformanceProgress(cycle.team_id, cycle.id);
+    }
   }
 
   private async mapPerformanceCycleWithAdmin(
     team: TeamSummaryRow,
     cycle: PerformanceCycleRow,
+    progress?: PerformanceProgress,
   ) {
     const administrator = cycle.enabled_by
       ? await this.supabaseClient
@@ -1872,13 +2421,19 @@ export class SupabaseDataService {
           .maybeSingle()
       : { data: null, error: null };
     if (administrator.error) throw administrator.error;
-    return this.mapV2Enablement(cycle, team, administrator.data);
+    return this.mapV2Enablement(
+      cycle,
+      team,
+      administrator.data,
+      progress ?? (await this.getReferenceProgress(cycle, team.code)),
+    );
   }
 
   private mapV2Enablement(
     row: PerformanceCycleRow,
     team: Pick<TeamSummaryRow, 'code' | 'name'> | undefined,
     administrator: { full_name: string } | null | undefined,
+    progress?: PerformanceProgress,
   ) {
     const status: Record<string, string> = {
       draft: 'Pendiente',
@@ -1894,8 +2449,9 @@ export class SupabaseDataService {
       adminName: administrator?.full_name ?? '',
       enabledAt: row.created_at,
       status: status[row.status] ?? row.status,
-      evaluatedCount: row.completed_evaluations,
-      totalExpected: row.expected_evaluations,
+      evaluatedCount: progress?.evaluatedCount ?? row.completed_evaluations,
+      totalExpected: progress?.totalExpected ?? row.expected_evaluations,
+      pendingEmployeeIds: progress?.pendingEmployeeIds ?? [],
       lastUpdate: row.updated_at,
     };
   }

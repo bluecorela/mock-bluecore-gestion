@@ -1,5 +1,8 @@
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { OtoService } from './oto.service';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
+
+const admin = { role: 'Admin' } as AuthenticatedUser;
 
 describe('OtoService configuration', () => {
   it('maps the normalized v2 sections to the existing endpoint contract', async () => {
@@ -59,7 +62,7 @@ describe('OtoService configuration', () => {
       dataService as unknown as SupabaseDataService,
     );
 
-    await expect(service.getContext('gb-web')).resolves.toMatchObject({
+    await expect(service.getContext('gb-web', admin)).resolves.toMatchObject({
       team: { id: 'gb-web' },
       members: [{ id: 'employee-1', evaluable: true }],
       sprints: [

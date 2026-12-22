@@ -1,6 +1,9 @@
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { PerformanceService } from './performance.service';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
 import { Test } from '@nestjs/testing';
+
+const admin = { role: 'Admin' } as AuthenticatedUser;
 
 describe('PerformanceService configuration', () => {
   it('maps the normalized v2 configuration to the existing endpoint contract', async () => {
@@ -31,9 +34,11 @@ describe('PerformanceService configuration', () => {
   it('returns the complete team evaluation context', async () => {
     const dataService = {
       getTeam: jest.fn().mockResolvedValue({ id: 'gb-web', name: 'GB Web' }),
-      getEvaluationMembers: jest
+      getPerformanceContextMembers: jest
         .fn()
-        .mockResolvedValue([{ id: 'employee-1', evaluable: true }]),
+        .mockResolvedValue([
+          { id: 'employee-1', evaluable: true, evaluations: [] },
+        ]),
       getPerformanceConfig: jest
         .fn()
         .mockResolvedValue({ questions: [], answers: {} }),
@@ -46,9 +51,9 @@ describe('PerformanceService configuration', () => {
       dataService as unknown as SupabaseDataService,
     );
 
-    await expect(service.getContext('gb-web')).resolves.toMatchObject({
+    await expect(service.getContext('gb-web', admin)).resolves.toMatchObject({
       team: { id: 'gb-web' },
-      members: [{ id: 'employee-1', evaluable: true }],
+      members: [{ id: 'employee-1', evaluable: true, evaluations: [] }],
       activeEnablement: { id: 'cycle-1' },
       history: [{ id: 'evaluation-1' }],
     });
@@ -62,11 +67,17 @@ it('cuenta las evaluaciones pendientes con la elegibilidad del equipo', async ()
     getPerformanceEnablements: jest.fn().mockResolvedValue([]),
     getEvaluationMembers: jest.fn().mockResolvedValue([
       {
+        employeeId: 'arquitecto',
         name: 'Arquitecto en otro equipo',
         role: 'Arquitecto',
         evaluable: true,
       },
-      { name: 'SM integrante', role: 'Scrum Master', evaluable: true },
+      {
+        employeeId: 'qa',
+        name: 'Ingeniero de QA',
+        role: 'Ingeniero de QA',
+        evaluable: true,
+      },
       { name: 'SM designado', role: 'Scrum Master', evaluable: false },
       { name: 'Arquitecto designado', role: 'Arquitecto', evaluable: false },
     ]),
@@ -75,7 +86,7 @@ it('cuenta las evaluaciones pendientes con la elegibilidad del equipo', async ()
   const service = new PerformanceService(
     dataService as unknown as SupabaseDataService,
   );
-  await expect(service.getAdminOverview()).resolves.toMatchObject({
+  await expect(service.getAdminOverview(admin)).resolves.toMatchObject({
     teamSummaries: [{ team, totalMembers: 2, pendingEvaluations: 2 }],
   });
 });
@@ -88,6 +99,7 @@ describe('Resumen del Admin por ciclo', () => {
     enabledAt: '2026-11-01',
     evaluatedCount: 6,
     totalExpected: 7,
+    pendingEmployeeIds: [],
   };
   const active = {
     ...closed,
@@ -124,7 +136,15 @@ describe('Resumen del Admin por ciclo', () => {
     '%s',
     async (_case, membership, evaluatedCount, totalExpected) => {
       dataService.getPerformanceEnablements.mockResolvedValue([
-        active,
+        {
+          ...active,
+          evaluatedCount,
+          totalExpected,
+          pendingEmployeeIds: Array.from(
+            { length: totalExpected - evaluatedCount },
+            (_, index) => `pending-${index}`,
+          ),
+        },
         { ...closed, cycleStatus: 'completed' },
       ]);
       dataService.getEvaluationMembers.mockResolvedValue([
@@ -141,12 +161,21 @@ describe('Resumen del Admin por ciclo', () => {
       ]);
       dataService.getPerformanceHistory.mockResolvedValue([
         {
+          countsTowardCycle: true,
           cycleId: closed.id,
           employeeId: 'uuid-b',
           engineerName: 'Mismo nombre',
           date: '2026-12-10',
         },
+        {
+          countsTowardCycle: false,
+          cycleId: active.id,
+          employeeId: 'uuid-b',
+          engineerName: 'Opcional',
+          date: '2026-12-06',
+        },
         ...Array.from({ length: evaluatedCount }, () => ({
+          countsTowardCycle: true,
           cycleId: active.id,
           employeeId: 'uuid-a',
           engineerName: 'Mismo nombre',
@@ -155,7 +184,7 @@ describe('Resumen del Admin por ciclo', () => {
       ]);
 
       const counts = { id: active.id, evaluatedCount, totalExpected };
-      const overview = await service.getAdminOverview();
+      const overview = await service.getAdminOverview(admin);
       expect(overview.enablements).toMatchObject([
         counts,
         { id: closed.id, evaluatedCount: 6, totalExpected: 7 },
@@ -178,7 +207,7 @@ describe('Resumen del Admin por ciclo', () => {
     dataService.getEvaluationMembers.mockResolvedValue([]);
     dataService.getPerformanceHistory.mockResolvedValue([]);
 
-    const overview = await service.getAdminOverview();
+    const overview = await service.getAdminOverview(admin);
     expect(overview.enablements).toEqual([closed]);
     expect(overview.teamSummaries[0].enablement).toEqual(closed);
   });

@@ -1,4 +1,5 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, ValidationPipe } from '@nestjs/common';
+import { panamaDate } from '../coverages/panama-date';
 import { SupabaseDataService } from './supabase-data.service';
 import { SupabaseClient } from './supabase.client';
 import { TeamDirectoryRepository } from './repositories/team-directory.repository';
@@ -9,8 +10,15 @@ import { AuthGuard } from '../auth/auth.guard';
 import { Test } from '@nestjs/testing';
 import { OtoController } from '../oto/oto.controller';
 import { OtoService } from '../oto/oto.service';
+import { CoverageEvaluationsController } from '../performance/coverage-evaluations.controller';
+import { OrganizationService } from '../organization/services/organization.service';
 import { PerformanceController } from '../performance/performance.controller';
 import { PerformanceService } from '../performance/performance.service';
+import {
+  CreateCoverageEvaluationDto,
+  CreatePerformanceEvaluationDto,
+  EnablePerformanceDto,
+} from '../performance/dto/performance-evaluation.dto';
 
 describe('Autorización heredada', () => {
   it('niega un equipo inactivo a un integrante y deja al Admin consultar el historial', async () => {
@@ -80,6 +88,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       is: jest.fn().mockReturnThis(),
       in: jest.fn().mockReturnThis(),
       order: jest.fn().mockReturnThis(),
+      or: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(),
       not: jest.fn().mockReturnThis(),
       then: (resolve: (value: unknown) => unknown) =>
@@ -95,12 +104,26 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
     throw new Error(`Consulta inesperada: ${table}`);
   });
   const rpc = jest.fn();
+  const progress = (
+    ids: string[],
+    evaluatedCount = 0,
+    coverageEvaluationIds: string[] = [],
+  ) => ({
+    data: {
+      pendingEmployeeIds: ids,
+      evaluatedCount,
+      totalExpected: evaluatedCount + ids.length,
+      coverageEvaluationIds,
+    },
+    error: null,
+  });
   const isEmployeeInTeam = jest.fn();
   const findTeamLeaders = jest.fn();
   const findActiveTeamMemberIds = jest.fn();
   let dataService: SupabaseDataService;
   const admin: AuthenticatedUser = {
     role: 'Admin',
+    employeeId: 'admin',
     name: 'Evaluador',
   } as AuthenticatedUser;
   const evaluation = {
@@ -128,6 +151,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
   };
   const performanceEvaluation = {
     ...evaluation,
+    cycleId: 'ciclo',
     answers: {},
     achievements: '',
     additionalObservations: '',
@@ -136,9 +160,19 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
   };
   let oto: OtoController;
   let performance: PerformanceController;
+  let coverage: CoverageEvaluationsController;
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    rpc.mockImplementation(async (name) => {
+      if (name === 'performance_reference_cycles') {
+        return {
+          data: [{ id: 'ciclo', status: 'enabled', team_id: team.id }],
+          error: null,
+        };
+      }
+      return progress([]);
+    });
     isEmployeeInTeam.mockResolvedValue(true);
     findTeamLeaders.mockResolvedValue({
       architect: { id: 'uuid-evaluador' },
@@ -146,8 +180,13 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
     });
     findActiveTeamMemberIds.mockResolvedValue(['Colaborador']);
     const module = await Test.createTestingModule({
-      controllers: [OtoController, PerformanceController],
+      controllers: [
+        OtoController,
+        PerformanceController,
+        CoverageEvaluationsController,
+      ],
       providers: [
+        OrganizationService,
         OtoService,
         PerformanceService,
         SupabaseDataService,
@@ -163,7 +202,10 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
             findActiveTeamMemberIds,
           },
         },
-        { provide: TeamDirectoryRepository, useValue: {} },
+        {
+          provide: TeamDirectoryRepository,
+          useValue: { getTeam: async (id: string) => ({ id, name: id }) },
+        },
         { provide: NavigationRepository, useValue: {} },
       ],
     })
@@ -173,6 +215,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
     dataService = module.get(SupabaseDataService);
     oto = module.get(OtoController);
     performance = module.get(PerformanceController);
+    coverage = module.get(CoverageEvaluationsController);
   });
 
   it.each(['Admin', 'Arquitecto'] as const)(
@@ -295,8 +338,13 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
               update: () => readQuery({ id: 'ciclo' }),
               insert,
             };
-          case 'team_memberships':
           case 'employee_roles':
+            return readQuery([
+              { employee_id: 'Colaborador', role_id: 'engineer' },
+            ]);
+          case 'roles':
+            return readQuery([{ id: 'engineer', code: 'SOFTWARE_ENGINEER' }]);
+          case 'team_memberships':
           case 'current_absences':
           case 'performance_evaluations':
             return readQuery([]);
@@ -304,7 +352,15 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
             return originalFrom(table);
         }
       });
-      rpc.mockResolvedValueOnce({ data: null, error });
+      rpc.mockImplementation(async (name) =>
+        name === 'performance_reference_cycles'
+          ? {
+              data:
+                kind === 'ciclo' ? [] : [{ id: 'ciclo', status: 'enabled' }],
+              error: null,
+            }
+          : { data: null, error },
+      );
       try {
         const result =
           kind === 'sesión One to One'
@@ -323,6 +379,11 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
           expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
             p_payload: expect.objectContaining({ teamId: team.id }),
           });
+        } else if (kind === 'ciclo') {
+          expect(rpc).toHaveBeenCalledWith(
+            'enable_performance_cycle',
+            expect.objectContaining({ p_team_id: team.id }),
+          );
         } else {
           expect(insert).toHaveBeenCalledWith(
             expect.objectContaining({ team_id: team.id }),
@@ -341,13 +402,18 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       ['otro-sm', 'SCRUM_MASTER'],
       ['admin', 'ADMIN'],
       ['ingeniera', 'SOFTWARE_ENGINEER'],
+      ['estudiante', 'SOFTWARE_ENGINEER'],
+      ['qa', 'QA_ENGINEER'],
     ] as const;
-    const eligible = ['otro-arquitecto', 'otro-sm', 'ingeniera'];
+    const eligible = ['otro-arquitecto', 'ingeniera', 'estudiante', 'qa'];
     const cycleVersion = '2026-12-16T12:00:00.123456+00:00';
-    const updated = jest.fn();
-    const insertCycle = jest.fn();
     const insertSession = jest.fn();
-    let evaluations: { employee_id: string }[];
+    let evaluations: {
+      employee_id: string;
+      counts_toward_cycle: boolean;
+      evaluation_number?: number;
+      evaluator_id?: string;
+    }[];
     let cycle: {
       id: string;
       status: string;
@@ -355,8 +421,6 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       expected_evaluations: number;
       updated_at: string;
     };
-    let cycleQuery: ReturnType<typeof readQuery>;
-    let updateQuery: ReturnType<typeof readQuery>;
     let restore: ReturnType<typeof from.getMockImplementation>;
 
     beforeEach(() => {
@@ -366,12 +430,16 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
         full_name: id,
         status: 'active',
       }));
-      findActiveTeamMemberIds.mockResolvedValue(roles.map(([id]) => id));
+      findActiveTeamMemberIds.mockResolvedValue(
+        roles.map(([id]) => id).filter((id) => id !== 'sm'),
+      );
       findTeamLeaders.mockResolvedValue({
         architect: { id: 'ana' },
         scrumMaster: { id: 'sm' },
       });
-      evaluations = [{ employee_id: 'sm' }];
+      evaluations = [
+        { employee_id: 'sm', counts_toward_cycle: true, evaluation_number: 1 },
+      ];
       cycle = {
         id: 'ciclo',
         status: 'in_progress',
@@ -379,23 +447,27 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
         expected_evaluations: 6,
         updated_at: cycleVersion,
       };
-      cycleQuery = readQuery(cycle);
-      updateQuery = readQuery({ id: cycle.id });
-      updated.mockReset().mockReturnValue(updateQuery);
-      insertCycle.mockReset().mockImplementation((fields: object) => ({
-        select: () => ({
-          single: async () => ({
-            data: { id: 'ciclo-nuevo', ...fields },
-            error: null,
-          }),
-        }),
-      }));
       insertSession.mockReset().mockReturnValue({
         select: () => ({
           single: async () => ({ data: { id: 'sesión' }, error: null }),
         }),
       });
-      rpc.mockResolvedValue({ data: 'evaluación', error: null });
+      rpc.mockImplementation(async (name) => {
+        if (name === 'performance_reference_cycles')
+          return { data: [cycle], error: null };
+        if (name === 'performance_cycle_progress') {
+          const counted = evaluations.filter((row) => row.counts_toward_cycle);
+          return progress(
+            eligible.filter(
+              (id) => !counted.some((row) => row.employee_id === id),
+            ),
+            counted.length,
+          );
+        }
+        if (name === 'enable_performance_cycle')
+          return { data: cycle, error: null };
+        return { data: 'evaluación', error: null };
+      });
       from.mockImplementation((table) => {
         switch (table) {
           case 'teams':
@@ -428,14 +500,9 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
               })),
             );
           case 'current_absences':
+            return readQuery([{ employee_id: 'ingeniera' }]);
           case 'team_projects':
             return readQuery([]);
-          case 'performance_cycles':
-            return {
-              ...cycleQuery,
-              update: updated,
-              insert: insertCycle,
-            };
           case 'performance_evaluations':
             return readQuery(evaluations);
           case 'evaluation_templates':
@@ -453,7 +520,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       rpc.mockReset();
     });
 
-    it('marca evaluable a quien es integrante aunque tenga rol global de liderazgo', async () => {
+    it('clasifica a los integrantes y agrega líderes sin membresía directa', async () => {
       const members = await dataService.getEvaluationMembers(team.code);
       expect(
         members.filter((member) => member.evaluable).map((member) => member.id),
@@ -462,61 +529,93 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
         members
           .filter((member) => !member.evaluable)
           .map((member) => member.id),
-      ).toEqual(['ana', 'sm', 'admin']);
+      ).toEqual(['ana', 'sm', 'otro-sm', 'admin']);
+      expect(members.filter((member) => member.optional)).toMatchObject([
+        { id: 'ana', leaderRole: 'ARCHITECT', evaluable: false },
+        { id: 'sm', leaderRole: 'SCRUM_MASTER', evaluable: false },
+        { id: 'otro-sm', leaderRole: 'SCRUM_MASTER', evaluable: false },
+      ]);
+      expect(members).toContainEqual(
+        expect.objectContaining({
+          id: 'ingeniera',
+          onVacation: true,
+          evaluable: true,
+        }),
+      );
+      expect(members).toContainEqual(
+        expect.objectContaining({
+          id: 'estudiante',
+          role: 'Ingeniero de Software',
+          evaluable: true,
+        }),
+      );
     });
 
-    it.each(['ana', 'sm', 'admin', 'ajeno'])(
-      'rechaza evaluar a %s con 400 en los dos módulos',
-      async (engineerName) => {
-        await expect(
-          performance.save({ ...performanceEvaluation, engineerName }, admin),
-        ).rejects.toMatchObject({ status: 400 });
-        await expect(
-          oto.save({ ...otoEvaluation, engineerName }, admin),
-        ).rejects.toMatchObject({ status: 400 });
-        expect(rpc).not.toHaveBeenCalled();
-        expect(insertSession).not.toHaveBeenCalled();
+    const actors = [
+      ['admin', 'Admin', [400, 201, 201, 201, 201, 201]],
+      ['ana', 'Arquitecto', [400, 400, 201, 403, 201, 403]],
+      ['otro-arquitecto', 'Arquitecto', [403, 403, 403, 403, 403, 403]],
+      ['sm', 'Scrum Master', [403, 403, 403, 403, 403, 403]],
+      ['ingeniera', 'Ingeniero de Software', [403, 403, 403, 403, 403, 403]],
+    ] as const;
+    const targets = [
+      'admin',
+      'ana',
+      'otro-arquitecto',
+      'sm',
+      'ingeniera',
+      'otro-sm',
+    ];
+    it.each(actors)(
+      'valida la matriz de evaluados para %s en los dos módulos',
+      async (employeeId, role, statuses) => {
+        const user = { ...admin, employeeId, role };
+        evaluations = [];
+        for (const [index, engineerName] of targets.entries()) {
+          const status = statuses[index];
+          rpc.mockClear();
+          insertSession.mockClear();
+          const performanceResult = performance.save(
+            { ...performanceEvaluation, engineerName, evaluationNumber: 1 },
+            user,
+          );
+          const otoResult = () =>
+            oto.save(
+              { ...otoEvaluation, engineerName, evaluationNumber: 1 },
+              user,
+            );
+          if (status === 201) {
+            const counts = eligible.includes(engineerName);
+            await expect(performanceResult).resolves.toMatchObject({
+              ok: true,
+            });
+            await expect(otoResult()).resolves.toMatchObject({ ok: true });
+            expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+              p_payload: expect.objectContaining({
+                employeeId: engineerName,
+                evaluatorId: employeeId,
+                countsTowardCycle: counts,
+              }),
+            });
+            expect(insertSession).toHaveBeenCalledWith(
+              expect.objectContaining({
+                employee_id: engineerName,
+                evaluator_id: employeeId,
+                counts_toward_cycle: counts,
+              }),
+            );
+          } else {
+            await expect(performanceResult).rejects.toMatchObject({ status });
+            await expect(otoResult()).rejects.toMatchObject({ status });
+            expect(rpc).not.toHaveBeenCalledWith(
+              'save_performance_evaluation',
+              expect.anything(),
+            );
+            expect(insertSession).not.toHaveBeenCalled();
+          }
+        }
       },
     );
-
-    it('incluye al Arquitecto integrante y al SM integrante en el ciclo abierto y en One to One', async () => {
-      await expect(
-        performance.save(
-          {
-            ...performanceEvaluation,
-            engineerName: 'otro-arquitecto',
-            evaluationNumber: 1,
-          },
-          admin,
-        ),
-      ).resolves.toMatchObject({ ok: true });
-      expect(updated).toHaveBeenCalledWith({
-        expected_evaluations: 4,
-        updated_at: expect.any(String),
-      });
-      expect(updated.mock.invocationCallOrder[0]).toBeLessThan(
-        rpc.mock.invocationCallOrder[0],
-      );
-      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
-        p_payload: expect.objectContaining({
-          cycleId: 'ciclo',
-          employeeId: 'otro-arquitecto',
-        }),
-      });
-      await expect(
-        oto.save(
-          {
-            ...otoEvaluation,
-            engineerName: 'otro-sm',
-            evaluationNumber: 1,
-          },
-          admin,
-        ),
-      ).resolves.toMatchObject({ ok: true });
-      expect(insertSession).toHaveBeenCalledWith(
-        expect.objectContaining({ employee_id: 'otro-sm' }),
-      );
-    });
 
     function saveFor(engineerName: string) {
       return performance.save(
@@ -525,12 +624,31 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       );
     }
 
-    it('guarda en el mismo ciclo abierto que usa el contexto', async () => {
-      const otherCycle = { ...cycle, id: 'ciclo-con-periodo-posterior' };
-      cycleQuery.order.mockImplementation((column: string) =>
-        column === 'created_at' ? cycleQuery : readQuery(otherCycle),
-      );
+    it.each([
+      ['otro-arquitecto', true],
+      ['sm', false],
+    ])(
+      'numera el One to One de %s solo dentro de su tipo',
+      async (engineerName, counts) => {
+        const base = from.getMockImplementation()!;
+        const sessions = {
+          ...readQuery({ evaluation_number: 3 }),
+          insert: insertSession,
+        };
+        from.mockImplementation((table) =>
+          table === 'one_to_one_sessions' ? sessions : base(table),
+        );
+        await expect(
+          oto.save(
+            { ...otoEvaluation, engineerName, evaluationNumber: undefined },
+            admin,
+          ),
+        ).resolves.toMatchObject({ evaluationNumber: 4 });
+        expect(sessions.eq).toHaveBeenCalledWith('counts_toward_cycle', counts);
+      },
+    );
 
+    it('guarda en el mismo ciclo abierto que usa el contexto', async () => {
       await expect(
         dataService.getActiveEnablement(team.code),
       ).resolves.toMatchObject({
@@ -539,142 +657,1187 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       await expect(saveFor('otro-arquitecto')).resolves.toMatchObject({
         ok: true,
       });
-      expect(cycleQuery.order.mock.calls).toEqual([
-        ['created_at', { ascending: false }],
-        ['created_at', { ascending: false }],
-      ]);
       expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
         p_payload: expect.objectContaining({ cycleId: cycle.id }),
       });
     });
 
-    it('cuenta las filas duplicadas y completa al guardar el último pendiente', async () => {
-      evaluations.push({ employee_id: 'sm' }, { employee_id: 'otro-sm' });
-      cycle.completed_evaluations = evaluations.length;
-      // Simula el conteo de filas y el cierre que realiza la RPC.
-      rpc.mockImplementation(
-        (
-          _name: string,
-          { p_payload }: { p_payload: { employeeId: string } },
-        ) => {
-          evaluations.push({ employee_id: p_payload.employeeId });
-          cycle.completed_evaluations = evaluations.length;
-          cycle.status =
-            cycle.completed_evaluations >=
-            updated.mock.lastCall?.[0].expected_evaluations
-              ? 'completed'
-              : 'in_progress';
-          return Promise.resolve({ data: 'evaluación', error: null });
+    it('permite una evaluación requerida después de una opcional y evita la colisión de número', async () => {
+      evaluations = [
+        {
+          employee_id: 'otro-arquitecto',
+          evaluator_id: 'otro-evaluador',
+          counts_toward_cycle: false,
+          evaluation_number: 1,
         },
-      );
-
+      ];
       await expect(saveFor('otro-arquitecto')).resolves.toMatchObject({
-        ok: true,
+        evaluationNumber: 2,
       });
-      expect(updated).toHaveBeenLastCalledWith(
-        expect.objectContaining({ expected_evaluations: 5 }),
-      );
-      expect(cycle).toMatchObject({
-        status: 'in_progress',
-        completed_evaluations: 4,
-      });
-      await expect(saveFor('ingeniera')).resolves.toMatchObject({ ok: true });
-      expect(updated).toHaveBeenLastCalledWith(
-        expect.objectContaining({ expected_evaluations: 5 }),
-      );
-      expect(cycle).toMatchObject({
-        status: 'completed',
-        completed_evaluations: 5,
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          countsTowardCycle: true,
+          evaluationNumber: 2,
+        }),
       });
     });
 
     it('mantiene el 409 para un integrante ya evaluado', async () => {
-      evaluations.push({ employee_id: 'otro-arquitecto' });
+      evaluations.push({
+        employee_id: 'otro-arquitecto',
+        counts_toward_cycle: true,
+      });
       await expect(saveFor('otro-arquitecto')).rejects.toMatchObject({
         status: 409,
         message: 'El integrante ya fue evaluado en este ciclo',
       });
-      expect(updated).not.toHaveBeenCalled();
-      expect(rpc).not.toHaveBeenCalled();
+      expect(rpc).not.toHaveBeenCalledWith(
+        'save_performance_evaluation',
+        expect.anything(),
+      );
     });
 
-    it('detecta un cambio de updated_at en el mismo milisegundo antes de llamar a la RPC', async () => {
-      const currentVersion = '2026-12-16T12:00:00.123457+00:00';
-      const now = jest
-        .spyOn(Date, 'now')
-        .mockReturnValue(Date.parse(cycleVersion));
-      updateQuery.maybeSingle.mockImplementation(async () => ({
-        data: updateQuery.eq.mock.calls.every(
-          ([column, value]) =>
-            column !== 'updated_at' || value === currentVersion,
-        )
-          ? { id: cycle.id }
-          : null,
-        error: null,
-      }));
-      try {
-        await expect(saveFor('otro-arquitecto')).rejects.toMatchObject({
-          status: 409,
-          message:
-            'El ciclo cambió mientras se guardaba la evaluación. Vuelve a intentarlo.',
-        });
-      } finally {
-        now.mockRestore();
-      }
-      expect(cycleQuery.maybeSingle.mock.invocationCallOrder[0]).toBeLessThan(
-        findActiveTeamMemberIds.mock.invocationCallOrder[0],
-      );
-      expect(updateQuery.eq).toHaveBeenCalledWith('updated_at', cycleVersion);
-      expect(updated).toHaveBeenCalledWith({
-        expected_evaluations: 4,
-        updated_at: '2026-12-16T12:00:00.124Z',
+    it('una opcional solo da 409 si la registró el mismo evaluador', async () => {
+      evaluations.push({
+        employee_id: 'sm',
+        counts_toward_cycle: false,
+        evaluator_id: 'otro-admin',
+        evaluation_number: 1,
       });
-      expect(rpc).not.toHaveBeenCalled();
+      await expect(saveFor('sm')).resolves.toMatchObject({
+        evaluationNumber: 2,
+      });
+      evaluations.push({
+        employee_id: 'sm',
+        counts_toward_cycle: false,
+        evaluator_id: admin.employeeId!,
+        evaluation_number: 2,
+      });
+      rpc.mockClear();
+      await expect(saveFor('sm')).rejects.toMatchObject({
+        status: 409,
+        message:
+          'Ya registraste una evaluación opcional para esta persona en este ciclo',
+      });
+      expect(rpc).not.toHaveBeenCalledWith(
+        'save_performance_evaluation',
+        expect.anything(),
+      );
     });
 
-    it('cierra el ciclo sin pendientes y crea otro desde el endpoint de habilitación', async () => {
-      evaluations.push(
-        { employee_id: 'sm' },
-        ...eligible.map((employee_id) => ({ employee_id })),
+    it('mapea el conflicto de unicidad de la RPC a 409', async () => {
+      const original = rpc.getMockImplementation()!;
+      rpc.mockImplementation((name, args) =>
+        name === 'save_performance_evaluation'
+          ? Promise.resolve({ data: null, error: { code: '23505' } })
+          : original(name, args),
       );
-      cycle.completed_evaluations = evaluations.length;
+      await expect(saveFor('otro-arquitecto')).rejects.toMatchObject({
+        status: 409,
+      });
+    });
+
+    it('envía a la RPC la versión íntegra del ciclo para validar bajo bloqueo', async () => {
+      await expect(saveFor('otro-arquitecto')).resolves.toMatchObject({
+        ok: true,
+      });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({ cycleVersion }),
+      });
+    });
+
+    it('devuelve la misma habilitación hasta que se confirme explícitamente', async () => {
+      evaluations = eligible.map((employee_id) => ({
+        employee_id,
+        counts_toward_cycle: true,
+      }));
       await expect(
         performance.enable({ teamId: team.code }, admin),
-      ).resolves.toMatchObject({ id: 'ciclo-nuevo', totalExpected: 3 });
-      const closedAt = updated.mock.lastCall?.[0].completed_at as string;
-      expect(updated).toHaveBeenCalledWith({
-        status: 'completed',
-        completed_evaluations: 5,
-        expected_evaluations: 5,
-        completed_at: expect.any(String),
-        period_end: closedAt.slice(0, 10),
-        updated_at: closedAt,
+      ).resolves.toMatchObject({
+        id: cycle.id,
+        pendingEmployeeIds: [],
       });
-      expect(updateQuery.eq).toHaveBeenCalledWith('updated_at', cycleVersion);
-      expect(updateQuery.maybeSingle.mock.invocationCallOrder[0]).toBeLessThan(
-        insertCycle.mock.invocationCallOrder[0],
+      await expect(
+        performance.enable({ teamId: team.code }, admin),
+      ).resolves.toMatchObject({ id: cycle.id });
+      expect(rpc).not.toHaveBeenCalledWith(
+        'enable_performance_cycle',
+        expect.anything(),
       );
-      expect(rpc).not.toHaveBeenCalled();
+      await performance.enable(
+        { teamId: team.code, confirmNew: true, cycleId: cycle.id },
+        admin,
+      );
+      expect(rpc).toHaveBeenCalledWith('enable_performance_cycle', {
+        p_team_id: team.id,
+        p_admin_id: admin.employeeId,
+        p_reference_id: cycle.id,
+        p_confirm_new: true,
+      });
     });
 
-    it.each([true, false])(
-      'devuelve el ciclo existente cuando no procede cerrarlo (con evaluaciones: %s)',
-      async (withEvaluations) => {
-        if (!withEvaluations) {
-          evaluations = [];
-          cycle.completed_evaluations = 0;
-          cycle.status = 'enabled';
-          findActiveTeamMemberIds.mockResolvedValue([]);
-        }
-        await expect(
-          performance.enable({ teamId: team.code }, admin),
-        ).resolves.toMatchObject({
-          id: cycle.id,
-          evaluatedCount: evaluations.length,
-        });
-        expect(updated).not.toHaveBeenCalled();
-        expect(insertCycle).not.toHaveBeenCalled();
+    it('permite evaluar un líder en el ciclo de referencia cerrado y rechaza una requerida', async () => {
+      cycle.status = 'completed';
+      await expect(saveFor('otro-sm')).resolves.toMatchObject({ ok: true });
+      await expect(saveFor('ingeniera')).rejects.toMatchObject({ status: 409 });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          cycleId: cycle.id,
+          countsTowardCycle: false,
+        }),
+      });
+    });
+  });
+  describe('Evaluaciones del Pool y de coberturas', () => {
+    const pool = {
+      id: 'uuid-pool',
+      code: 'pool-de-vacaciones',
+      name: 'Pool',
+      status: 'active',
+    };
+    const destination = { ...team, status: 'active' };
+    const architect = { ...admin, employeeId: 'architect', role: 'Arquitecto' };
+    const otherArchitect = { ...architect, employeeId: 'other-architect' };
+    const today = panamaDate();
+    const replacement = 'abcdefab-1234-4abc-8abc-abcdefabcdef';
+    const otherTeam = { id: 'otro', code: 'otro-equipo', name: 'Otro equipo' };
+    const cycle = {
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      created_at: '2026-01-01T12:00:00Z',
+      period_start: '2026-01-01',
+      period_end: today,
+      status: 'enabled',
+      completed_evaluations: 0,
+      expected_evaluations: 1,
+    };
+    const period = {
+      id: 'ended-coverage',
+      employee_id: replacement,
+      team_id: destination.id,
+      cancelled_at: null,
+      start_date: '2026-01-02',
+      end_date: '2026-01-15',
+      team: { code: destination.code, name: destination.name },
+    };
+    const evaluationRow = {
+      id: 'mine',
+      team_id: destination.id,
+      cycle_id: cycle.id,
+      employee_id: replacement,
+      evaluator_id: architect.employeeId,
+      counts_toward_cycle: false,
+      evaluation_number: 1,
+      metadata: { coverageId: period.id, coverageTeamId: destination.id },
+      evaluated_at: '2026-12-20T15:00:00Z',
+      evaluator: { full_name: 'Arquitecto destino' },
+      team: {
+        id: destination.id,
+        code: destination.code,
+        name: destination.name,
       },
-    );
+    };
+    const input = {
+      employeeId: replacement,
+      cycleId: cycle.id,
+      period: 'Diciembre',
+      answers: { pregunta: { score: 5 } },
+      evaluationNumber: 1,
+      achievements: 'Logros',
+      additionalObservations: 'Observaciones',
+      growthPotential: 'Potencial',
+      feedbackConfirmed: true,
+    };
+    const regularInput = {
+      ...input,
+      cycleId: 'pool-cycle',
+      teamId: pool.code,
+      engineerName: replacement,
+      evaluatorName: 'Ignorado',
+    };
+    const insert = jest.fn();
+    let coverages: (
+      | typeof period
+      | (Omit<typeof period, 'cancelled_at'> & { cancelled_at: string })
+    )[];
+    type Row = Omit<typeof evaluationRow, 'metadata'> & {
+      metadata: {
+        coverageId?: string;
+        coverageTeamId?: string;
+        generalPoolAfterClose?: boolean;
+        leaderEvaluation?: boolean;
+      };
+    };
+    let evaluationRows: Row[];
+    let sessionRows: Row[];
+    let cycles: (typeof cycle & { team_id: string })[];
+    let readStories: jest.Mock;
+
+    function readRows<T extends object>(rows: T[]) {
+      let selection = rows;
+      const query = {
+        ...readQuery(rows),
+        eq: jest.fn((key: string, value: unknown) => {
+          selection = selection.filter((row) => {
+            const field = (row as Record<string, unknown>)[key];
+            return key === 'employee_id' && typeof value === 'string'
+              ? field === value.toLowerCase()
+              : field === value;
+          });
+          return query;
+        }),
+        or: jest.fn((filter: string) => {
+          selection = selection.filter((row) => {
+            const evaluation = row as unknown as Row;
+            if (filter.startsWith('metadata->>coverageId.not.is.null')) {
+              return (
+                !!evaluation.metadata.coverageId ||
+                evaluation.counts_toward_cycle
+              );
+            }
+            if (!evaluation.metadata.coverageId)
+              return evaluation.counts_toward_cycle;
+            const owner = filter.match(/evaluator_id\.eq\.([^,]+)/)?.[1];
+            const members = filter
+              .match(/employee_id\.in\.\(([^)]*)\)/)?.[1]
+              .split(',');
+            return (
+              evaluation.evaluator_id === owner &&
+              !!members?.includes(evaluation.employee_id)
+            );
+          });
+          return query;
+        }),
+        not: jest.fn((key: string) => {
+          if (key === 'metadata->>coverageId') {
+            selection = selection.filter(
+              (row) =>
+                !!(row as { metadata?: { coverageId?: string } }).metadata
+                  ?.coverageId,
+            );
+          }
+          return query;
+        }),
+        is: jest.fn((key: string, value: unknown) => {
+          selection = selection.filter(
+            (row) => (row as Record<string, unknown>)[key] === value,
+          );
+          return query;
+        }),
+        in: jest.fn((key: string, values: unknown[]) => {
+          selection = selection.filter((row) =>
+            values.includes((row as Record<string, unknown>)[key]),
+          );
+          return query;
+        }),
+        lte: jest.fn((key: string, value: string) => {
+          selection = selection.filter(
+            (row) => (row as Record<string, string>)[key] <= value,
+          );
+          return query;
+        }),
+        gte: jest.fn((key: string, value: string) => {
+          selection = selection.filter(
+            (row) => (row as Record<string, string>)[key] >= value,
+          );
+          return query;
+        }),
+        returns: jest.fn(() => query),
+        then: (resolve: (value: unknown) => unknown) =>
+          Promise.resolve({ data: selection, error: null }).then(resolve),
+        maybeSingle: jest.fn(async () => ({
+          data: selection[0] ?? null,
+          error: null,
+        })),
+      };
+      return query;
+    }
+
+    beforeEach(() => {
+      coverages = [
+        period,
+        { ...period, employee_id: 'other-team', team_id: 'otro' },
+        {
+          ...period,
+          employee_id: 'before-cycle',
+          start_date: '2025-11-01',
+          end_date: '2025-11-15',
+        },
+        { ...period, employee_id: 'cancelled', cancelled_at: today },
+        {
+          ...period,
+          employee_id: 'future',
+          start_date: '2099-01-01',
+          end_date: '2099-01-15',
+        },
+      ];
+      cycles = [
+        { ...cycle, id: 'pool-cycle', team_id: pool.id },
+        { ...cycle, team_id: destination.id },
+        {
+          ...cycle,
+          id: 'previous',
+          team_id: destination.id,
+          status: 'completed',
+        },
+      ];
+      evaluationRows = [];
+      sessionRows = [];
+      findTeamLeaders.mockImplementation(async (id) =>
+        id === destination.id
+          ? {
+              architect: {
+                id: architect.employeeId,
+                fullName: 'Arquitecto destino',
+              },
+              scrumMaster: { id: 'sm' },
+            }
+          : { architect: null, scrumMaster: null },
+      );
+      findActiveTeamMemberIds.mockImplementation(async (id) =>
+        id === pool.id ? [replacement, 'pool-sm'] : ['engineer'],
+      );
+      insert.mockReturnValue({
+        select: () => ({
+          single: async () => ({ data: { id: 'session' }, error: null }),
+        }),
+      });
+      readStories = jest.fn(() => {
+        const query = readQuery([
+          {
+            id: 'hu',
+            code: 'HU-1',
+            name: 'HU terminada',
+            status: 'completed',
+            story_points: 3,
+            sprint: { id: 'sprint', name: 'Sprint-1', sprint_number: 1 },
+          },
+        ]);
+        return {
+          ...query,
+          lte: jest.fn().mockReturnThis(),
+          gte: jest.fn().mockReturnThis(),
+          neq: jest.fn().mockReturnThis(),
+          returns: jest.fn().mockReturnThis(),
+        };
+      });
+      from.mockImplementation((table) => {
+        switch (table) {
+          case 'teams':
+            return readRows(
+              [destination, pool, { ...otherTeam, status: 'active' }].map(
+                (row) => ({ ...row, deleted_at: null }),
+              ),
+            );
+          case 'team_coverage_assignments':
+            return readRows(coverages);
+          case 'performance_cycles':
+            return readRows(cycles);
+          case 'performance_evaluations':
+            return readRows(
+              evaluationRows.map((row) => ({
+                ...row,
+                coverage_id: row.metadata.coverageId ?? null,
+                coverage_team_id: row.metadata.coverageTeamId ?? null,
+                general_pool_after_close:
+                  row.metadata.generalPoolAfterClose ?? null,
+                leader_evaluation: row.metadata.leaderEvaluation ?? null,
+              })),
+            );
+          case 'one_to_one_sessions':
+            return { ...readRows(sessionRows), insert };
+          case 'sprint_user_stories':
+            return readStories();
+          case 'evaluation_templates':
+          case 'evaluation_template_versions':
+            return readQuery({ id: table });
+          case 'employee_roles':
+            return readQuery([
+              { employee_id: 'covering-sm', role_id: 'SCRUM_MASTER' },
+              { employee_id: 'pool-sm', role_id: 'SCRUM_MASTER' },
+              { employee_id: replacement, role_id: 'SOFTWARE_ENGINEER' },
+            ]);
+          case 'roles':
+            return readQuery([
+              { id: 'SCRUM_MASTER', code: 'SCRUM_MASTER' },
+              { id: 'SOFTWARE_ENGINEER', code: 'SOFTWARE_ENGINEER' },
+            ]);
+          case 'performance_answers':
+            return readRows([
+              { evaluation_id: 'mine', question_key: 'pregunta', score: 5 },
+              { evaluation_id: 'other', question_key: 'pregunta', score: 1 },
+            ]);
+          case 'team_memberships':
+          case 'current_absences':
+          case 'sprints':
+            return readQuery([]);
+          case 'employees':
+            return readRows(
+              [
+                replacement,
+                'architect',
+                'other-architect',
+                'sm',
+                'engineer',
+                'covering-sm',
+                'pool-sm',
+                'before-cycle',
+              ].map((id) => ({
+                id,
+                full_name: id,
+                status: 'active',
+                deleted_at: null,
+              })),
+            );
+          default:
+            throw new Error(`Consulta inesperada: ${table}`);
+        }
+      });
+      jest
+        .spyOn(dataService, 'getPerformanceConfig')
+        .mockResolvedValue({ questions: [], answers: {} });
+      jest
+        .spyOn(dataService, 'getOtoConfig')
+        .mockResolvedValue({ sections: [] });
+      rpc.mockImplementation(async (name, args) => {
+        if (name === 'performance_reference_cycles') {
+          return {
+            data: cycles.filter((row) => row.team_id === args.p_team_id),
+            error: null,
+          };
+        }
+        if (name === 'performance_cycle_progress') {
+          const credit = evaluationRows
+            .filter(
+              (row) =>
+                row.team_id === destination.id && row.metadata.coverageId,
+            )
+            .map((row) => row.id);
+          return args.p_team_id === pool.id
+            ? progress(
+                credit.length ? [] : [replacement],
+                credit.length ? 1 : 0,
+                credit,
+              )
+            : progress(['engineer']);
+        }
+        if (name === 'enable_performance_cycle') {
+          const reference = cycles.find(
+            (row) => row.team_id === args.p_team_id,
+          );
+          const current =
+            args.p_reference_id === reference?.id
+              ? { ...reference, id: 'un-ciclo-más' }
+              : reference;
+          return { data: current, error: null };
+        }
+        return { data: 'nueva-evaluación', error: null };
+      });
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+      from.mockImplementation((table) => {
+        if (table === 'teams') return readQuery(team);
+        if (table === 'performance_cycles') {
+          return readQuery({
+            id: 'ciclo',
+            status: 'enabled',
+            enabled_by: null,
+          });
+        }
+        throw new Error(`Consulta inesperada: ${table}`);
+      });
+      rpc.mockReset();
+    });
+
+    it('vincula los tres POST al ciclo visto en el formulario o la confirmación', async () => {
+      const cycleId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const query = { teamId: destination.id };
+      const stale = {
+        status: 409,
+        message: 'El ciclo de Desempeño ya no es el ciclo de referencia',
+      };
+      await expect(
+        performance.save({ ...regularInput, cycleId }, admin),
+      ).rejects.toMatchObject(stale);
+      await expect(
+        coverage.save(query, { ...input, cycleId }, architect),
+      ).rejects.toMatchObject(stale);
+      expect(rpc).not.toHaveBeenCalledWith(
+        'save_performance_evaluation',
+        expect.anything(),
+      );
+      await expect(
+        performance.enable(
+          {
+            teamId: destination.code,
+            confirmNew: true,
+            cycleId,
+          },
+          admin,
+        ),
+      ).resolves.toMatchObject({ id: cycle.id });
+      expect(rpc).toHaveBeenCalledWith(
+        'enable_performance_cycle',
+        expect.objectContaining({
+          p_reference_id: cycleId,
+        }),
+      );
+    });
+
+    it('exige cycleId en ambos guardados y en la confirmación de una habilitación', async () => {
+      const pipe = new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      });
+      const { employeeId, cycleId, ...answers } = input;
+      const requests = [
+        [CreateCoverageEvaluationDto, { ...answers, employeeId }],
+        [
+          CreatePerformanceEvaluationDto,
+          {
+            ...answers,
+            teamId: pool.code,
+            engineerName: replacement,
+            evaluatorName: admin.name,
+          },
+        ],
+        [EnablePerformanceDto, { teamId: destination.code, confirmNew: true }],
+      ] as const;
+      for (const [metatype, body] of requests) {
+        const metadata = { type: 'body', metatype } as const;
+        await expect(pipe.transform(body, metadata)).rejects.toMatchObject({
+          status: 400,
+          response: { message: [expect.stringContaining('cycleId')] },
+        });
+        await expect(
+          pipe.transform({ ...body, cycleId }, metadata),
+        ).resolves.toMatchObject({ cycleId });
+      }
+      await expect(
+        pipe.transform(
+          { teamId: destination.code },
+          { type: 'body', metatype: EnablePerformanceDto },
+        ),
+      ).resolves.toMatchObject({ teamId: destination.code });
+    });
+
+    it('cuenta la opcional de un exlíder sin mostrarla al Arquitecto', async () => {
+      evaluationRows = [
+        {
+          ...evaluationRow,
+          evaluator_id: admin.employeeId!,
+          evaluator: { full_name: 'Admin' },
+          metadata: {},
+        },
+      ];
+      const query = { teamId: destination.id };
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({
+        members: [{ evaluatedInCycle: true, evaluations: [] }],
+        history: [],
+      });
+      await expect(coverage.getContext(query, admin)).resolves.toMatchObject({
+        members: [
+          { evaluatedInCycle: true, evaluations: [{ evaluatorName: 'Admin' }] },
+        ],
+      });
+    });
+
+    it('conserva el crédito y reserva al Admin el resumen de cobertura de un ex-SM', async () => {
+      evaluationRows = [
+        {
+          ...evaluationRow,
+          evaluator_id: admin.employeeId!,
+          evaluator: { full_name: 'Admin' },
+          metadata: { ...evaluationRow.metadata, leaderEvaluation: true },
+        },
+      ];
+      const query = { teamId: destination.id };
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({
+        members: [{ evaluatedInCycle: true, evaluations: [] }],
+        history: [],
+      });
+      const evaluations = [
+        { date: evaluationRow.evaluated_at, evaluatorName: 'Admin' },
+      ];
+      await expect(coverage.getContext(query, admin)).resolves.toMatchObject({
+        members: [{ evaluatedInCycle: true, evaluations }],
+        history: [{ id: evaluationRow.id }],
+      });
+      await expect(
+        performance.getContext(pool.code, admin),
+      ).resolves.toMatchObject({
+        pendingEmployeeIds: [],
+        coverageEvaluations: [{ id: evaluationRow.id }],
+      });
+
+      findActiveTeamMemberIds.mockResolvedValue([replacement, 'engineer']);
+      for (const viewer of [architect, admin]) {
+        const context = await performance.getContext(destination.code, viewer);
+        expect(context.members).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              employeeId: replacement,
+              evaluations:
+                viewer === admin
+                  ? [expect.objectContaining(evaluations[0])]
+                  : [],
+            }),
+          ]),
+        );
+      }
+    });
+
+    it('muestra al integrante fijo el resumen de cobertura sin las respuestas ajenas', async () => {
+      evaluationRows = [
+        {
+          ...evaluationRow,
+          id: 'other',
+          evaluator_id: admin.employeeId!,
+          evaluator: { full_name: 'Admin' },
+        },
+      ];
+      findActiveTeamMemberIds.mockResolvedValue([replacement, 'engineer']);
+      const context = await performance.getContext(destination.code, architect);
+      expect(context.members).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            employeeId: replacement,
+            evaluations: [
+              {
+                date: evaluationRow.evaluated_at,
+                evaluatorName: 'Admin',
+                team: evaluationRow.team,
+                own: false,
+              },
+            ],
+          }),
+          expect.objectContaining({ employeeId: 'engineer', evaluations: [] }),
+        ]),
+      );
+      expect(context.history).toEqual([]);
+    });
+
+    it('carga completas las filas resumidas visibles con el equipo de cada una', async () => {
+      evaluationRows = [
+        evaluationRow,
+        {
+          ...evaluationRow,
+          id: 'other',
+          team_id: otherTeam.id,
+          team: otherTeam,
+          cycle_id: 'other-team-cycle',
+          metadata: {
+            coverageId: 'other-coverage',
+            coverageTeamId: otherTeam.id,
+          },
+        },
+        {
+          ...evaluationRow,
+          id: 'pool-general',
+          team_id: pool.id,
+          team: { id: pool.id, code: pool.code, name: pool.name },
+          cycle_id: 'pool-cycle',
+          evaluator_id: admin.employeeId!,
+          metadata: { generalPoolAfterClose: true },
+        },
+      ];
+      const query = { teamId: destination.id };
+      const ownHistory = [
+        {
+          id: 'mine',
+          teamId: destination.code,
+          answers: { pregunta: { score: 5 } },
+        },
+        {
+          id: 'other',
+          teamId: otherTeam.code,
+          answers: { pregunta: { score: 1 } },
+        },
+      ];
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({
+        history: ownHistory,
+      });
+      await expect(coverage.getContext(query, admin)).resolves.toMatchObject({
+        history: [...ownHistory, { id: 'pool-general', teamId: pool.code }],
+      });
+    });
+
+    it('lista las coberturas y las HU completas, y limita las respuestas según el evaluador', async () => {
+      evaluationRows = [
+        evaluationRow,
+        {
+          ...evaluationRow,
+          id: 'other',
+          evaluator_id: otherArchitect.employeeId,
+          evaluator: { full_name: 'Otro Arquitecto' },
+        },
+        {
+          ...evaluationRow,
+          id: 'required',
+          team_id: pool.id,
+          team: { id: pool.id, code: pool.code, name: pool.name },
+          cycle_id: 'pool-cycle',
+          evaluator_id: admin.employeeId!,
+          evaluator: { full_name: 'Admin' },
+          counts_toward_cycle: false,
+          metadata: { generalPoolAfterClose: true },
+        },
+        {
+          ...evaluationRow,
+          id: 'outside',
+          team_id: otherTeam.id,
+          team: otherTeam,
+          cycle_id: 'other-team-cycle',
+          evaluator_id: otherArchitect.employeeId,
+          evaluator: { full_name: 'Otro Arquitecto' },
+        },
+      ];
+      const query = { teamId: destination.id };
+      const context = await coverage.getContext(query, architect);
+      expect(context.members).toMatchObject([
+        {
+          employeeId: replacement,
+          optional: true,
+          evaluable: false,
+          leaderRole: null,
+          evaluatedInCycle: true,
+        },
+      ]);
+      expect(context.members[0].evaluations).toEqual([
+        {
+          date: evaluationRow.evaluated_at,
+          evaluatorName: 'Arquitecto destino',
+          team: evaluationRow.team,
+          own: true,
+        },
+        {
+          date: evaluationRow.evaluated_at,
+          evaluatorName: 'Otro Arquitecto',
+          team: evaluationRow.team,
+          own: false,
+        },
+        {
+          date: evaluationRow.evaluated_at,
+          evaluatorName: 'Admin',
+          team: { id: pool.id, code: pool.code, name: pool.name },
+          own: false,
+        },
+        {
+          date: evaluationRow.evaluated_at,
+          evaluatorName: 'Otro Arquitecto',
+          team: otherTeam,
+          own: false,
+        },
+      ]);
+      expect(context.coverages).toMatchObject([
+        {
+          id: period.id,
+          architect: { employeeId: architect.employeeId },
+          assignedStories: 1,
+          completedStories: 1,
+          assignedPoints: 3,
+          completedPoints: 3,
+        },
+      ]);
+      expect(readStories.mock.results[0].value.select).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'sprints!sprint_user_stories_sprint_id_fkey!inner',
+        ),
+      );
+      expect(context.history.map((row) => row.id)).toEqual(['mine']);
+      expect(JSON.stringify(context.members)).not.toContain('answers');
+      const adminContext = await coverage.getContext(query, admin);
+      expect(adminContext.history.map((row) => row.id)).toEqual([
+        'mine',
+        'other',
+        'required',
+        'outside',
+      ]);
+
+      const poolContext = await performance.getContext(pool.code, admin);
+      expect(poolContext).toMatchObject({
+        isPool: true,
+        members: [
+          { employeeId: replacement, evaluable: true },
+          { employeeId: 'pool-sm', optional: true },
+        ],
+      });
+      expect(poolContext.history.map((row) => row.id)).toEqual(['required']);
+      expect(poolContext.coverageEvaluations.map((row) => row.id)).toEqual([
+        'mine',
+        'other',
+      ]);
+      expect(poolContext.pendingEmployeeIds).toEqual([]);
+      expect(poolContext.coverages).toContainEqual(
+        expect.objectContaining({ id: period.id }),
+      );
+
+      evaluationRows = evaluationRows.slice(2);
+      const outsideOnly = await coverage.getContext(query, architect);
+      expect(outsideOnly.members[0]).toMatchObject({ evaluatedInCycle: false });
+      expect(outsideOnly.members[0].evaluations).toHaveLength(2);
+
+      evaluationRows = [
+        evaluationRow,
+        {
+          ...evaluationRow,
+          id: 'other',
+          evaluator_id: otherArchitect.employeeId,
+          counts_toward_cycle: true,
+        },
+      ];
+      findActiveTeamMemberIds.mockResolvedValue([replacement]);
+      const teamHistory = await performance.getHistory(
+        destination.code,
+        architect,
+      );
+      expect(teamHistory).toMatchObject([
+        { id: 'mine', answers: { pregunta: { score: 5 } } },
+      ]);
+      const teamContext = await performance.getContext(
+        destination.code,
+        architect,
+      );
+      expect(teamContext.history).toEqual(teamHistory);
+    });
+
+    it('guarda en destino y permite la general del Pool antes y después de cerrar', async () => {
+      const query = { teamId: destination.id };
+      await expect(
+        coverage.save(query, input, architect),
+      ).resolves.toMatchObject({ ok: true });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          cycleId: cycle.id,
+          teamId: destination.id,
+          coverageId: period.id,
+          employeeId: replacement,
+          evaluatorId: architect.employeeId,
+          countsTowardCycle: false,
+        }),
+      });
+      evaluationRows = [evaluationRow];
+      await expect(coverage.save(query, input, admin)).rejects.toMatchObject({
+        status: 409,
+      });
+      await expect(
+        performance.save(regularInput, admin),
+      ).resolves.toMatchObject({ evaluationNumber: 1 });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          cycleId: 'pool-cycle',
+          countsTowardCycle: true,
+          generalPoolEvaluation: true,
+        }),
+      });
+      cycles[0].status = 'completed';
+      await expect(
+        performance.save(regularInput, admin),
+      ).resolves.toMatchObject({ evaluationNumber: 1 });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          cycleId: 'pool-cycle',
+          countsTowardCycle: false,
+          generalPoolEvaluation: true,
+        }),
+      });
+    });
+
+    it('permite la general del Pool tras una opcional de SM y bloquea otra general', async () => {
+      const optional = {
+        ...evaluationRow,
+        team_id: pool.id,
+        cycle_id: 'pool-cycle',
+        evaluator_id: admin.employeeId!,
+        metadata: {},
+      };
+      evaluationRows = [optional];
+      await expect(
+        performance.save(regularInput, admin),
+      ).resolves.toMatchObject({
+        evaluationNumber: 2,
+      });
+      evaluationRows.push({ ...optional, counts_toward_cycle: true });
+      await expect(performance.save(regularInput, admin)).rejects.toMatchObject(
+        {
+          status: 409,
+        },
+      );
+      cycles[0].status = 'completed';
+      evaluationRows[1] = {
+        ...optional,
+        metadata: { generalPoolAfterClose: true },
+      };
+      await expect(performance.save(regularInput, admin)).rejects.toMatchObject(
+        {
+          status: 409,
+        },
+      );
+    });
+
+    it('rechaza la escritura sin cobertura elegible, sin ciclo o fuera del equipo', async () => {
+      const query = { teamId: destination.id };
+      for (const employeeId of [
+        'other-team',
+        'before-cycle',
+        'cancelled',
+        'future',
+      ]) {
+        await expect(
+          coverage.save(query, { ...input, employeeId }, architect),
+        ).rejects.toMatchObject({ status: 403 });
+      }
+      await expect(
+        coverage.getContext(query, otherArchitect),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        coverage.save(query, input, otherArchitect),
+      ).rejects.toMatchObject({ status: 403 });
+      cycles = [];
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({
+        activeEnablement: null,
+        members: [],
+        history: [],
+      });
+      await expect(
+        coverage.save(query, input, architect),
+      ).rejects.toMatchObject({ status: 409 });
+      expect(rpc).not.toHaveBeenCalledWith(
+        'save_performance_evaluation',
+        expect.anything(),
+      );
+    });
+
+    it('admite el primer ciclo, las extensiones y el plazo después del cierre', async () => {
+      const query = { teamId: destination.id };
+      cycles = [{ ...cycle, team_id: destination.id, status: 'completed' }];
+      coverages = [
+        period,
+        {
+          ...period,
+          id: 'extendida',
+          employee_id: 'before-cycle',
+          end_date: '2099-01-02',
+        },
+      ];
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({
+        activeEnablement: { id: cycle.id },
+        coverages: [
+          { id: period.id },
+          { id: 'extendida', endDate: '2099-01-02' },
+        ],
+      });
+      expect(readStories.mock.results[1].value.lte).toHaveBeenCalledWith(
+        'sprint.start_date',
+        '2099-01-02',
+      );
+      await expect(coverage.save(query, input, admin)).resolves.toMatchObject({
+        ok: true,
+      });
+      cycles.unshift({
+        ...cycle,
+        id: 'next',
+        team_id: destination.id,
+        period_start: today,
+      });
+      await expect(
+        coverage.save(query, { ...input, cycleId: 'next' }, architect),
+      ).resolves.toMatchObject({ ok: true });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({
+          cycleId: 'next',
+          teamId: destination.id,
+          countsTowardCycle: false,
+        }),
+      });
+    });
+
+    it('aplica V4 si el SM ya fue evaluado como opcional en el ciclo del destino', async () => {
+      const query = { teamId: destination.id };
+      coverages = [{ ...period, employee_id: 'covering-sm' }];
+      evaluationRows = [
+        { ...evaluationRow, employee_id: 'covering-sm', metadata: {} },
+      ];
+      const context = await coverage.getContext(query, admin);
+      expect(context.members).toMatchObject([{ evaluatedInCycle: true }]);
+      expect(context.history).toMatchObject([
+        { id: 'mine', employeeId: 'covering-sm', teamId: destination.code },
+      ]);
+      await expect(
+        coverage.save(query, { ...input, employeeId: 'covering-sm' }, admin),
+      ).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('usa el día de Panamá para el límite heredado de C1 al consultar y guardar', async () => {
+      cycles[2] = {
+        ...cycles[2],
+        period_start: '2026-01-16',
+        created_at: '2026-01-16T01:00:00Z',
+      };
+      const query = { teamId: destination.id };
+      const context = await coverage.getContext(query, architect);
+      expect(context.coverages).toMatchObject([{ id: period.id }]);
+      await expect(
+        coverage.save(query, input, architect),
+      ).resolves.toMatchObject({ ok: true });
+    });
+
+    it('guarda una cobertura con el UUID canónico al recibir mayúsculas', async () => {
+      await expect(
+        coverage.save(
+          { teamId: destination.id },
+          { ...input, employeeId: replacement.toUpperCase() },
+          architect,
+        ),
+      ).resolves.toMatchObject({ ok: true });
+      expect(rpc).toHaveBeenCalledWith('save_performance_evaluation', {
+        p_payload: expect.objectContaining({ employeeId: replacement }),
+      });
+    });
+
+    it('muestra al SM que cubre solo al Admin y omite al reemplazo que ya es fijo', async () => {
+      const query = { teamId: destination.id };
+      coverages = [
+        period,
+        { ...period, id: 'sm-coverage', employee_id: 'covering-sm' },
+      ];
+      findActiveTeamMemberIds.mockImplementation(async (id) =>
+        id === pool.id ? [replacement, 'pool-sm'] : [replacement],
+      );
+      await expect(
+        coverage.getContext(query, architect),
+      ).resolves.toMatchObject({ members: [] });
+      await expect(coverage.getContext(query, admin)).resolves.toMatchObject({
+        members: [
+          {
+            employeeId: 'covering-sm',
+            leaderRole: 'SCRUM_MASTER',
+            optional: true,
+          },
+        ],
+      });
+      await expect(
+        coverage.save(
+          query,
+          { ...input, employeeId: 'covering-sm' },
+          architect,
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        coverage.save(query, { ...input, employeeId: 'covering-sm' }, admin),
+      ).resolves.toMatchObject({ ok: true });
+      await expect(
+        performance.getContext(pool.code, admin),
+      ).resolves.toMatchObject({
+        members: [
+          { employeeId: replacement, evaluable: true },
+          { employeeId: 'pool-sm', optional: true, evaluable: false },
+        ],
+        pendingEmployeeIds: [replacement],
+      });
+    });
+
+    it('muestra el crédito del destino y el pendiente real aunque el Pool no tenga ciclo', async () => {
+      cycles = cycles.filter((row) => row.team_id !== pool.id);
+      await expect(
+        performance.getContext(pool.code, admin),
+      ).resolves.toMatchObject({
+        activeEnablement: null,
+        pendingEmployeeIds: [replacement],
+        coverageEvaluations: [],
+      });
+      evaluationRows = [evaluationRow];
+      await expect(
+        performance.getContext(pool.code, admin),
+      ).resolves.toMatchObject({
+        activeEnablement: null,
+        pendingEmployeeIds: [],
+        coverageEvaluations: [{ id: evaluationRow.id }],
+      });
+      await expect(performance.save(regularInput, admin)).rejects.toMatchObject(
+        { status: 409 },
+      );
+    });
+
+    it('oculta al Arquitecto su propia evaluación opcional y la del SM en ambos módulos', async () => {
+      const rows = [
+        {
+          ...evaluationRow,
+          id: 'architect-eval',
+          employee_id: architect.employeeId,
+        },
+        { ...evaluationRow, id: 'sm-eval', employee_id: 'sm' },
+        {
+          ...evaluationRow,
+          id: 'required-eval',
+          employee_id: 'engineer',
+          counts_toward_cycle: true,
+        },
+      ].map((row) => ({ ...row, metadata: {}, team_id: destination.id }));
+      evaluationRows = rows;
+      sessionRows = rows;
+      for (const controller of [performance, oto]) {
+        const history = await controller.getHistory(
+          destination.code,
+          architect,
+        );
+        expect(history).toMatchObject([
+          { id: 'required-eval', countsTowardCycle: true },
+        ]);
+        const context = await controller.getContext(
+          destination.code,
+          architect,
+        );
+        expect(context.history).toEqual(history);
+        const adminHistory = await controller.getHistory(
+          destination.code,
+          admin,
+        );
+        expect(adminHistory.map((row) => row.countsTowardCycle)).toEqual([
+          false,
+          false,
+          true,
+        ]);
+      }
+    });
+
+    it('registra One to One del Pool a demanda sin sprints ni métricas', async () => {
+      await expect(
+        oto.save(
+          {
+            ...otoEvaluation,
+            teamId: pool.code,
+            engineerName: replacement,
+            period: 'Del 1 al 15 de diciembre',
+            evaluationNumber: 1,
+            summary: undefined,
+          },
+          admin,
+        ),
+      ).resolves.toMatchObject({ sessionId: 'session' });
+      expect(insert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          team_id: pool.id,
+          employee_id: replacement,
+          counts_toward_cycle: true,
+          sprint_from_id: null,
+          sprint_to_id: null,
+          summary: {},
+        }),
+      );
+      expect(from).not.toHaveBeenCalledWith('sprints');
+    });
   });
 });

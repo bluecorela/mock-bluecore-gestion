@@ -1,5 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { CreateOtoEvaluationDto } from './dto/create-oto-evaluation.dto';
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
+import { POOL_TEAM_CODE } from '../user-admin/user-admin.planner';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
 
 @Injectable()
@@ -182,25 +184,26 @@ export class OtoService {
     };
   }
 
-  async save(data: CreateOtoEvaluationDto) {
-    return this.supabaseDataService.saveOtoEvaluation(data);
+  async save(data: CreateOtoEvaluationDto, user: AuthenticatedUser) {
+    return this.supabaseDataService.saveOtoEvaluation(data, user);
   }
 
-  async getHistory(teamId: string) {
-    return this.supabaseDataService.getOtoHistory(teamId);
+  async getHistory(teamId: string, user: AuthenticatedUser) {
+    return this.supabaseDataService.getOtoHistory(teamId, user);
   }
 
-  async getContext(teamId: string) {
+  async getContext(teamId: string, user: AuthenticatedUser) {
     const [team, members, sprints, config, history] = await Promise.all([
       this.supabaseDataService.getTeam(teamId),
       this.supabaseDataService.getEvaluationMembers(teamId),
       this.supabaseDataService.getSprintsByTeam(teamId),
       this.getConfig(),
-      this.getHistory(teamId),
+      this.getHistory(teamId, user),
     ]);
     if (!team) throw new NotFoundException('No existe el equipo');
     return {
       team,
+      isPool: team.id === POOL_TEAM_CODE,
       members,
       sprints: sprints.map((sprint) => ({
         id: sprint.code,
@@ -215,12 +218,19 @@ export class OtoService {
     };
   }
 
-  async getAdminOverview() {
+  async getAdminOverview(user: AuthenticatedUser) {
     const teams = await this.supabaseDataService.getTeams(false, true);
     const teamSummaries = await Promise.all(
       teams.map(async (team) => {
-        const evaluations = await this.getHistory(team.id);
-        return { team, evaluations, totalEvaluations: evaluations.length };
+        const evaluations = await this.getHistory(team.id, user);
+        return {
+          team,
+          isPool: team.id === POOL_TEAM_CODE,
+          evaluations,
+          totalEvaluations: evaluations.filter(
+            (evaluation) => evaluation.countsTowardCycle,
+          ).length,
+        };
       }),
     );
     return { teams: teamSummaries };

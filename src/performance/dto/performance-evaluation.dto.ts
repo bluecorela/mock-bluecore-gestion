@@ -1,11 +1,16 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsNotEmpty,
   IsString,
   IsObject,
   IsNumber,
+  IsInt,
+  IsUUID,
+  Min,
+  IsNotEmptyObject,
   IsOptional,
   IsBoolean,
+  ValidateIf,
 } from 'class-validator';
 
 export class QuestionAnswerDto {
@@ -24,24 +29,13 @@ export class QuestionAnswerDto {
   comment?: string;
 }
 
-export class CreatePerformanceEvaluationDto {
-  @ApiProperty({ description: 'ID del equipo', example: 'sgb-evolucion' })
-  @IsString()
-  @IsNotEmpty()
-  teamId: string;
-
-  @ApiProperty({ description: 'Nombre del evaluador', example: 'Luis Salgado' })
-  @IsString()
-  @IsNotEmpty()
-  evaluatorName: string;
-
+export class PerformanceEvaluationAnswersDto {
   @ApiProperty({
-    description: 'Nombre del ingeniero evaluado',
-    example: 'Juan Pérez',
+    description: 'UUID del ciclo de referencia que vio el usuario',
+    format: 'uuid',
   })
-  @IsString()
-  @IsNotEmpty()
-  engineerName: string;
+  @IsUUID()
+  cycleId: string;
 
   @ApiProperty({
     description: 'Periodo de evaluación',
@@ -57,7 +51,7 @@ export class CreatePerformanceEvaluationDto {
     additionalProperties: true,
   })
   @IsObject()
-  @IsNotEmpty()
+  @IsNotEmptyObject()
   answers: { [key: string]: QuestionAnswerDto };
 
   @ApiProperty({
@@ -91,7 +85,67 @@ export class CreatePerformanceEvaluationDto {
     example: 1,
     required: false,
   })
-  @IsNumber()
+  @IsInt()
+  @Min(1)
   @IsOptional()
   evaluationNumber?: number;
+}
+
+export class CreatePerformanceEvaluationDto extends PerformanceEvaluationAnswersDto {
+  @ApiProperty({ description: 'ID del equipo', example: 'sgb-evolucion' })
+  @IsString()
+  @IsNotEmpty()
+  teamId: string;
+
+  @ApiProperty({ description: 'Nombre del evaluador', example: 'Luis Salgado' })
+  @IsString()
+  @IsNotEmpty()
+  evaluatorName: string;
+
+  @ApiProperty({
+    description: 'Nombre del ingeniero evaluado',
+    example: 'Juan Pérez',
+  })
+  @IsString()
+  @IsNotEmpty()
+  engineerName: string;
+}
+
+export class CreateCoverageEvaluationDto extends PerformanceEvaluationAnswersDto {
+  @ApiProperty({ description: 'UUID del reemplazo' })
+  @IsUUID()
+  employeeId: string;
+}
+
+export class CoverageEvaluationQueryDto {
+  @ApiProperty({ description: 'UUID del equipo destino' })
+  @IsUUID()
+  teamId: string;
+}
+
+export class EnablePerformanceDto {
+  @ApiPropertyOptional({
+    description:
+      'UUID del ciclo de referencia. Obligatorio si confirmNew es true.',
+    format: 'uuid',
+  })
+  @ValidateIf(
+    (body: EnablePerformanceDto, value) =>
+      body.confirmNew === true || value !== undefined,
+  )
+  @IsUUID()
+  cycleId?: string;
+
+  @ApiProperty({ description: 'Código del equipo', example: 'sgb-evolucion' })
+  @IsString()
+  @IsNotEmpty()
+  teamId: string;
+
+  @ApiProperty({
+    description: 'Confirmar una nueva habilitación',
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  confirmNew?: boolean;
 }

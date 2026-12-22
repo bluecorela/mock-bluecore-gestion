@@ -1,10 +1,11 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { CreatePerformanceEvaluationDto } from './dto/performance-evaluation.dto';
 import {
-  OPEN_PERFORMANCE_CYCLE_STATUSES,
-  pendingPerformanceMembers,
-  SupabaseDataService,
-} from '../supabase/supabase-data.service';
+  CreateCoverageEvaluationDto,
+  CreatePerformanceEvaluationDto,
+} from './dto/performance-evaluation.dto';
+import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
+import { POOL_TEAM_CODE } from '../user-admin/user-admin.planner';
+import { SupabaseDataService } from '../supabase/supabase-data.service';
 
 export interface PerformanceEnablement {
   id: string;
@@ -16,12 +17,7 @@ export interface PerformanceEnablement {
   evaluatedCount: number;
   totalExpected: number;
   lastUpdate: string;
-}
-
-export interface PerformanceHistoryEntry {
-  id: string;
-  engineerName: string;
-  date: string;
+  pendingEmployeeIds: string[];
 }
 
 @Injectable()
@@ -287,18 +283,42 @@ export class PerformanceService {
     };
   }
 
-  async save(data: CreatePerformanceEvaluationDto) {
-    return this.supabaseDataService.savePerformanceEvaluation(data);
+  async save(data: CreatePerformanceEvaluationDto, user: AuthenticatedUser) {
+    return this.supabaseDataService.savePerformanceEvaluation(data, user);
   }
 
-  async getHistory(teamId: string): Promise<PerformanceHistoryEntry[]> {
-    return (await this.supabaseDataService.getPerformanceHistory(
+  async getHistory(teamId: string, user: AuthenticatedUser) {
+    return this.supabaseDataService.getPerformanceHistory(teamId, false, user);
+  }
+
+  async getCoverageEvaluationContext(teamId: string, user: AuthenticatedUser) {
+    const context = await this.supabaseDataService.getCoverageEvaluationContext(
       teamId,
-    )) as PerformanceHistoryEntry[];
+      user,
+    );
+    return { ...context, config: await this.getConfig() };
   }
 
-  async enableEvaluation(teamId: string, adminName: string) {
-    return this.supabaseDataService.enablePerformance(teamId, adminName);
+  async saveCoverageEvaluation(
+    teamId: string,
+    data: CreateCoverageEvaluationDto,
+    user: AuthenticatedUser,
+  ) {
+    return this.supabaseDataService.saveCoverageEvaluation(teamId, data, user);
+  }
+
+  async enableEvaluation(
+    teamId: string,
+    user: AuthenticatedUser,
+    confirmNew?: boolean,
+    cycleId?: string,
+  ) {
+    return this.supabaseDataService.enablePerformance(
+      teamId,
+      user,
+      confirmNew,
+      cycleId,
+    );
   }
 
   async getEnablements(teamId?: string): Promise<PerformanceEnablement[]> {
@@ -311,98 +331,89 @@ export class PerformanceService {
     return this.supabaseDataService.getActiveEnablement(teamId);
   }
 
-  async getContext(teamId: string) {
-    const [team, members, config, activeEnablement, history] =
-      await Promise.all([
-        this.supabaseDataService.getTeam(teamId),
-        this.supabaseDataService.getEvaluationMembers(teamId),
-        this.getConfig(),
-        this.getActiveEnablement(teamId),
-        this.getHistory(teamId),
-      ]);
+  async getContext(teamId: string, user: AuthenticatedUser) {
+    const [team, members, config, history] = await Promise.all([
+      this.supabaseDataService.getTeam(teamId),
+      this.supabaseDataService.getPerformanceContextMembers(teamId, user),
+      this.getConfig(),
+      this.getHistory(teamId, user),
+    ]);
 
     if (!team) throw new NotFoundException('No existe el equipo');
-    return { team, members, config, activeEnablement, history };
+    const isPool = team.id === POOL_TEAM_CODE;
+    if (isPool && user.role === 'Admin') {
+      const details = await this.supabaseDataService.getPoolEvaluationDetails(
+        user,
+        members,
+      );
+      return { team, members, config, history, isPool, ...details };
+    }
+
+    const activeEnablement = await this.getActiveEnablement(teamId);
+    return {
+      team,
+      members,
+      config,
+      activeEnablement,
+      history,
+      isPool,
+      coverages: [],
+      coverageEvaluations: [],
+      pendingEmployeeIds:
+        activeEnablement?.pendingEmployeeIds ??
+        members
+          .filter((member) => member.evaluable)
+          .map((member) => member.employeeId!),
+    };
   }
 
-  async getAdminOverview() {
+  async getAdminOverview(user: AuthenticatedUser) {
     const [teams, cycles] = await Promise.all([
       this.supabaseDataService.getTeams(false, true),
       this.supabaseDataService.getPerformanceEnablements(undefined, true),
     ]);
-    const activeByTeam = new Map<string, PerformanceEnablement>();
+    const referenceByTeam = new Map<string, PerformanceEnablement>();
     const enablements = cycles.map(({ cycleStatus, ...enablement }) => {
       if (
         cycleStatus &&
-        OPEN_PERFORMANCE_CYCLE_STATUSES.includes(cycleStatus) &&
-        !activeByTeam.has(enablement.teamId)
+        !['draft', 'cancelled'].includes(cycleStatus) &&
+        !referenceByTeam.has(enablement.teamId)
       ) {
-        activeByTeam.set(enablement.teamId, enablement);
+        referenceByTeam.set(enablement.teamId, enablement);
       }
       return enablement;
     });
 
     const teamSummaries = await Promise.all(
       teams.map(async (team) => {
-        const active = activeByTeam.get(team.id);
-        const [members, history] = await Promise.all([
+        const enablement = referenceByTeam.get(team.id) ?? null;
+        const isPool = team.id === POOL_TEAM_CODE;
+        const [members, evaluations] = await Promise.all([
           this.supabaseDataService.getEvaluationMembers(team.id),
-          this.supabaseDataService.getPerformanceHistory(team.id, !!active),
+          this.getHistory(team.id, user),
         ]);
-        const evaluableMembers = members.filter((member) => member.evaluable);
-        if (active) {
-          const cycleEvaluations = history.filter(
-            (evaluation) => evaluation.cycleId === active.id,
-          );
-          const pending = pendingPerformanceMembers(
-            evaluableMembers,
-            cycleEvaluations.map((evaluation) => evaluation.employeeId),
-          ).length;
-          active.evaluatedCount = cycleEvaluations.length;
-          active.totalExpected = active.evaluatedCount + pending;
-          for (const evaluation of history) delete evaluation.cycleId;
-          return {
-            team,
-            enablement: active,
-            members,
-            evaluations: history,
-            totalMembers: evaluableMembers.length,
-            totalEvaluations: active.evaluatedCount,
-            pendingEvaluations: pending,
-          };
-        }
-        const evaluations = history;
-        const enablement =
-          enablements.find(
-            (item) =>
-              item.teamId === team.id &&
-              ['Habilitada', 'En proceso', 'Completado', 'Pendiente'].includes(
-                item.status,
-              ),
-          ) ?? null;
-        const periodEvaluations = enablement
-          ? evaluations.filter(
-              (evaluation) =>
-                new Date(evaluation.date).getTime() >=
-                new Date(enablement.enabledAt).getTime(),
-            )
-          : evaluations;
-        const evaluatedNames = new Set(
-          periodEvaluations.map((evaluation) =>
-            evaluation.engineerName.toLowerCase(),
-          ),
-        );
+        const totalMembers = members.filter(
+          (member) => member.evaluable,
+        ).length;
+        const poolWithoutCycle =
+          isPool && !enablement
+            ? await this.supabaseDataService.getPerformanceProgressForTeam(
+                team.id,
+              )
+            : null;
         return {
           team,
+          isPool,
           enablement,
           members,
           evaluations,
-          totalMembers: evaluableMembers.length,
-          totalEvaluations: periodEvaluations.length,
-          pendingEvaluations: evaluableMembers.filter(
-            (member) =>
-              !member.name || !evaluatedNames.has(member.name.toLowerCase()),
-          ).length,
+          totalMembers,
+          totalEvaluations:
+            enablement?.evaluatedCount ?? poolWithoutCycle?.evaluatedCount ?? 0,
+          pendingEvaluations:
+            enablement?.pendingEmployeeIds.length ??
+            poolWithoutCycle?.pendingEmployeeIds.length ??
+            totalMembers,
         };
       }),
     );
