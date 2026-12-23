@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   NotFoundException,
   UnauthorizedException,
@@ -13,7 +14,12 @@ import { CreateAuthUserDto } from './dto/create-auth-user.dto';
 import { UpdateAuthUserDto } from './dto/update-auth-user.dto';
 import { LoginDto } from './dto/login.dto';
 import { ROLES_REQUIRING_TEAM } from './auth.constants';
+import { isLeadershipRole, type LeadershipRole } from './leadership.types';
 import type { Personnel } from '../supabase/interfaces/supabase-interface';
+
+type PersonnelAuthMetadata = Pick<Personnel, 'name' | 'role' | 'teamId'> & {
+  status: NonNullable<Personnel['status']>;
+};
 
 // Solo lee el claim; no verifica la firma ni la vigencia del JWT.
 export function readOAuthClientId(token: string): string | null {
@@ -159,21 +165,37 @@ export class AuthService {
   }
 
   async getBootstrap(user: AuthenticatedUser) {
-    const [sidebarModules, maintenance] = await Promise.all([
+    const [sidebarModules, maintenance, ledTeams] = await Promise.all([
       user.role
         ? this.supabaseDataService.getModulesByRole(user.role)
         : Promise.resolve([]),
       this.supabaseDataService.getMaintenanceStatus(),
+      this.supabaseDataService.findLedTeams(user.employeeId),
     ]);
     return {
       user,
       sidebarModules,
+      ledTeams,
       maintenance: { active: maintenance?.active ?? false },
     };
   }
 
   async getUser(personnelId: string) {
     return this.supabaseDataService.getPersonnelById(personnelId);
+  }
+
+  async getLeadershipOptions(
+    personnelId: string,
+    role: LeadershipRole | null,
+    includeTeam?: string,
+  ) {
+    const options = await this.supabaseDataService.findLeadershipOptions(
+      personnelId,
+      role,
+      includeTeam,
+    );
+    if (!options) throw new NotFoundException('Usuario no encontrado');
+    return options;
   }
 
   async createUser(data: CreateAuthUserDto & { createdBy?: string }) {
@@ -218,10 +240,19 @@ export class AuthService {
         authUserId: authData.user.id,
         createdBy: data.createdBy,
       });
-    } catch {
+    } catch (error) {
       const { error: rollbackError } = await this.supabaseClient
         .getClient()
         .auth.admin.deleteUser(authData.user.id);
+      if (error instanceof HttpException) {
+        if (rollbackError) {
+          console.error(
+            'No se pudo revertir el usuario de Auth',
+            rollbackError.message,
+          );
+        }
+        throw error;
+      }
       const detail = rollbackError
         ? ` No se pudo revertir el usuario de Auth: ${rollbackError.message}`
         : '';
@@ -261,72 +292,140 @@ export class AuthService {
       return null;
     }
 
-    this.validateTeamAssignment(data, currentPersonnel);
+    const roleChanges =
+      data.role != null && data.role !== currentPersonnel.role;
+    if (
+      data.designate !== undefined &&
+      (!roleChanges || !isLeadershipRole(data.role))
+    ) {
+      throw new BadRequestException(
+        'La designación requiere un cambio de rol a Arquitecto o Scrum Master',
+      );
+    }
+    if (!roleChanges) this.validateTeamAssignment(data, currentPersonnel);
 
-    const updatedPersonnel = await this.supabaseDataService.updatePersonnel(
+    const personnelData = {
+      name: data.name,
+      role: roleChanges ? data.role : undefined,
+      email: data.email,
+      teamId: data.teamId,
+      status: data.status,
+      createdBy: updatedBy,
+    };
+    const {
+      personnel: updatedPersonnel,
+      designation,
+      compensation,
+      authProfile,
+    } = await this.supabaseDataService.changePersonnelRole(
       personnelId,
-      {
-        name: data.name,
-        role: data.role,
-        email: data.email,
-        teamId: data.teamId,
-        status: data.status,
-        createdBy: updatedBy,
-      },
+      personnelData,
+      data.designate,
     );
+    const previousEmail = compensation.restoreProfile.email;
+    const metadata = {
+      name: authProfile.name,
+      status: authProfile.status,
+      role:
+        personnelData.role ?? updatedPersonnel?.role ?? currentPersonnel.role,
+      teamId: updatedPersonnel
+        ? updatedPersonnel.teamId
+        : (data.teamId ?? currentPersonnel.teamId),
+    };
 
     try {
-      const authEmail = data.email ?? currentPersonnel.email;
       const authUser = await this.findLinkedAuthUser(
         personnelId,
-        currentPersonnel.email,
+        previousEmail === undefined ? authProfile.email : previousEmail,
       );
 
       if (authUser) {
-        return await this.updateExistingAuthUser(
+        const result = await this.updateExistingAuthUser(
           authUser,
           data,
-          currentPersonnel,
+          authProfile.email,
+          metadata,
           updatedPersonnel,
         );
+        return { ...result, designation };
       }
 
       if (data.password) {
-        return await this.createAuthAccess(
+        const result = await this.createAuthAccess(
           personnelId,
-          authEmail,
+          authProfile.email,
           data,
           data.password,
-          currentPersonnel,
+          metadata,
           updatedPersonnel,
         );
+        return { ...result, designation };
       }
 
-      return { ok: true, user: updatedPersonnel, emailSent: false };
+      return {
+        ok: true,
+        user: updatedPersonnel,
+        emailSent: false,
+        designation,
+        warning: undefined,
+      };
     } catch (error) {
+      let warning: string | undefined;
       try {
-        await this.supabaseDataService.updatePersonnel(
-          personnelId,
-          {
-            name: currentPersonnel.name ?? undefined,
-            role: currentPersonnel.role ?? undefined,
-            email: currentPersonnel.email,
-            teamId: currentPersonnel.teamId,
-            status: currentPersonnel.status ?? undefined,
-            createdBy: updatedBy,
-          },
-          { allowHistoricalRoles: true },
+        await this.supabaseDataService.restorePersonnelProfile(
+          compensation,
+          !designation,
         );
-      } catch (rollbackError) {
-        console.error(
-          'No se pudo revertir la actualización del perfil',
-          rollbackError,
-        );
-        throw new BadRequestException(
-          'La actualización de Auth falló y no se pudo restaurar el perfil',
-        );
+        if (designation) {
+          warning =
+            'Rol y designación guardados. Se conservaron los datos de acceso anteriores. Vuelve a editar solo los datos de acceso.';
+        }
+      } catch (restoreError) {
+        const response =
+          restoreError instanceof HttpException
+            ? restoreError.getResponse()
+            : null;
+        if (
+          response &&
+          typeof response === 'object' &&
+          'code' in response &&
+          (response.code === 'PERSON_IS_LEADER' ||
+            response.code === 'ROLE_CHANGED' ||
+            response.code === 'TEAM_REQUIRED')
+        ) {
+          try {
+            await this.supabaseDataService.restorePersonnelProfile(
+              compensation,
+              false,
+            );
+          } catch (profileRestoreError) {
+            console.error(
+              'No se pudo revertir los datos de acceso',
+              profileRestoreError,
+            );
+          }
+        }
+        warning = designation
+          ? 'Rol y designación guardados; no se pudo actualizar el acceso, revísalo'
+          : roleChanges
+            ? 'Rol guardado; no se pudo actualizar el acceso, revísalo'
+            : 'Perfil guardado; no se pudo actualizar el acceso, revísalo';
       }
-      throw error;
+      if (!warning && error instanceof BadRequestException) throw error;
+      const message =
+        error &&
+        typeof error === 'object' &&
+        'message' in error &&
+        typeof error.message === 'string'
+          ? error.message
+          : this.getErrorMessage(error);
+      throw new BadRequestException({
+        statusCode: 400,
+        ok: false,
+        message,
+        designation,
+        warning,
+      });
     }
   }
 
@@ -354,30 +453,23 @@ export class AuthService {
     const authUserId =
       await this.supabaseDataService.getPersonnelAuthUserId(personnelId);
 
-    if (authUserId) return this.findAuthUserById(authUserId);
+    if (authUserId) {
+      const authUser = await this.findAuthUserById(authUserId);
+      if (!authUser)
+        throw new BadRequestException('Usuario de Supabase Auth no encontrado');
+      return authUser;
+    }
     if (currentEmail) return this.findAuthUserByEmail(currentEmail);
     return null;
-  }
-
-  private getAuthMetadata(
-    currentPersonnel: Personnel,
-    updatedPersonnel: Personnel | null,
-  ) {
-    return {
-      name: updatedPersonnel?.name ?? currentPersonnel.name,
-      role: updatedPersonnel?.role ?? currentPersonnel.role,
-      teamId: updatedPersonnel?.teamId ?? null,
-      status: updatedPersonnel?.status ?? currentPersonnel.status ?? 'activo',
-    };
   }
 
   private async updateExistingAuthUser(
     authUser: User,
     data: UpdateAuthUserDto,
-    currentPersonnel: Personnel,
+    email: string | null,
+    metadata: PersonnelAuthMetadata,
     updatedPersonnel: Personnel | null,
   ) {
-    const metadata = this.getAuthMetadata(currentPersonnel, updatedPersonnel);
     const authUpdate: {
       email?: string;
       password?: string;
@@ -394,12 +486,13 @@ export class AuthService {
       },
     };
 
-    if (data.email) authUpdate.email = data.email;
+    if (data.email && email) authUpdate.email = email;
     if (data.password) authUpdate.password = data.password;
     if (data.email && data.emailConfirm !== false)
       authUpdate.email_confirm = true;
     if (data.status)
-      authUpdate.ban_duration = data.status === 'inactivo' ? '876000h' : 'none';
+      authUpdate.ban_duration =
+        metadata.status === 'inactivo' ? '876000h' : 'none';
 
     const { error } = await this.supabaseClient
       .getClient()
@@ -409,7 +502,7 @@ export class AuthService {
     const emailResult =
       data.password && data.sendPasswordEmail !== false
         ? await this.sendUserAccessEmail({
-            to: data.email ?? authUser.email ?? currentPersonnel.email ?? '',
+            to: email ?? authUser.email ?? '',
             name: metadata.name,
             password: data.password,
           })
@@ -428,7 +521,7 @@ export class AuthService {
     email: string | null,
     data: UpdateAuthUserDto,
     password: string,
-    currentPersonnel: Personnel,
+    metadata: PersonnelAuthMetadata,
     updatedPersonnel: Personnel | null,
   ) {
     if (!email) {
@@ -437,13 +530,13 @@ export class AuthService {
       );
     }
 
-    const metadata = this.getAuthMetadata(currentPersonnel, updatedPersonnel);
     const { data: createdAuthData, error } = await this.supabaseClient
       .getClient()
       .auth.admin.createUser({
         email,
         password,
         email_confirm: data.emailConfirm ?? true,
+        ...(metadata.status === 'inactivo' ? { ban_duration: '876000h' } : {}),
         user_metadata: {
           ...metadata,
           personnelId,

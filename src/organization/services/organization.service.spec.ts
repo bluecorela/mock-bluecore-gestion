@@ -6,6 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { SupabaseClient } from '../../supabase/supabase.client';
+import { Test } from '@nestjs/testing';
+import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import { ReplaceTeamLeaderDto } from '../dto/team-leader.dto';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { OrganizationRepository } from '../repositories/organization.repository';
@@ -14,6 +16,38 @@ import type {
   Client,
   TeamOrganization,
 } from '../interfaces/organization.interface';
+
+describe('OrganizationService: catálogo de proyectos', () => {
+  it('devuelve el catálogo del repositorio sin modificarlo', async () => {
+    const overview: ClientProjectsOverviewDto[] = [
+      {
+        clientId: 'a',
+        clientName: 'Alfa',
+        clientCode: 'alfa',
+        clientStatus: 'inactive',
+        projects: [],
+      },
+    ];
+    const repository = {
+      findProjectsOverview: jest.fn().mockResolvedValue(overview),
+    };
+    const module = await Test.createTestingModule({
+      providers: [
+        OrganizationService,
+        { provide: OrganizationRepository, useValue: repository },
+      ],
+    }).compile();
+
+    try {
+      await expect(
+        module.get(OrganizationService).findProjectsOverview(),
+      ).resolves.toBe(overview);
+      expect(repository.findProjectsOverview).toHaveBeenCalledTimes(1);
+    } finally {
+      await module.close();
+    }
+  });
+});
 
 describe('OrganizationService', () => {
   const authenticatedUser: AuthenticatedUser = {
@@ -727,7 +761,7 @@ describe('OrganizationService', () => {
         role: 'Admin',
         teamId: null,
       }),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(teamOrganization('another-team'));
   });
 
   it('allows a user to access their assigned team', async () => {
@@ -738,7 +772,7 @@ describe('OrganizationService', () => {
 
     await expect(
       service.assertTeamAccess('team-id', authenticatedUser),
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual(teamOrganization('team-id'));
   });
 
   it('rejects a user accessing a different team', async () => {
@@ -842,6 +876,33 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
               createdBy: 'auth-id',
             });
       await expect(promise).rejects.toThrow(new BadRequestException(message));
+    },
+  );
+
+  it.each(['replace', 'insert'])(
+    'traduce una carrera de liderazgo para %s a 409',
+    async (operation) => {
+      const message = 'Cambió el liderazgo del equipo. Reintenta la operación.';
+      const { repository } = setup(null, { code: '40001', message });
+      const result =
+        operation === 'replace'
+          ? repository.replaceTeamLeader(
+              'team-id',
+              'ARCHITECT',
+              null,
+              'auth-id',
+            )
+          : repository.createTeamProjectMembership({
+              teamProjectId: 'assignment-id',
+              employeeId: 'employee-id',
+              roleId: 'role-id',
+              startedAt: '2026-01-01',
+              createdBy: 'auth-id',
+            });
+      await expect(result).rejects.toMatchObject({
+        status: 409,
+        response: { code: '40001', statusCode: 409, message },
+      });
     },
   );
 
@@ -972,6 +1033,10 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       `ended_at.is.null,ended_at.gte.${today}`,
     );
     expect(query.eq).toHaveBeenCalledWith('team_projects.team_id', 'team-id');
+    expect(query.order.mock.calls).toEqual([
+      ['started_at', { ascending: false }],
+      ['id'],
+    ]);
     expect(query.is).toHaveBeenCalledWith('team_projects.ended_at', null);
     expect(query.eq).toHaveBeenCalledWith('employees.status', 'active');
     expect(query.is).toHaveBeenCalledWith('employees.deleted_at', null);
@@ -980,10 +1045,14 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       'SCRUM_MASTER',
     ]);
     expect(query.select).toHaveBeenCalledWith(
-      expect.stringContaining('team_projects!inner'),
+      expect.stringContaining(
+        'team_projects!team_project_memberships_team_project_id_fkey!inner',
+      ),
     );
     expect(query.select).toHaveBeenCalledWith(
-      expect.stringContaining('employees!inner'),
+      expect.stringContaining(
+        'employees!team_project_memberships_employee_id_fkey!inner',
+      ),
     );
   });
 
@@ -1045,7 +1114,6 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
           expect.stringContaining('employees!inner'),
         );
         expect(query.eq).toHaveBeenCalledWith('employee_id', 'employee-id');
-        expect(query.eq).toHaveBeenCalledWith('role_id', 'role-id');
         expect(query.lte).toHaveBeenCalledWith('started_at', '2026-11-07');
         expect(query.or).toHaveBeenCalledWith(
           'ended_at.is.null,ended_at.gte.2026-11-07',
@@ -1057,6 +1125,62 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       }
     },
   );
+
+  it('descarta el rol cerrado hoy cuando se abrió otro primario y mantiene el cierre sin sucesor', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const closed = {
+      employee_id: 'ana',
+      role_id: 'architect',
+      started_at: '2020-01-01',
+      ended_at: today,
+      employees: { id: 'ana', full_name: 'Ana' },
+      roles: { code: 'ARCHITECT' },
+    };
+    const replacement = {
+      ...closed,
+      role_id: 'qa',
+      started_at: today,
+      ended_at: null,
+      is_primary: true,
+      roles: { code: 'QA_ENGINEER' },
+    };
+    const other = {
+      ...closed,
+      employee_id: 'bea',
+      employees: { id: 'bea', full_name: 'Bea' },
+    };
+    const expired = {
+      ...closed,
+      employee_id: 'expired',
+      employees: { id: 'expired', full_name: 'Carla' },
+      ended_at: new Date(Date.parse(today) - 86_400_000)
+        .toISOString()
+        .slice(0, 10),
+    };
+    const current = {
+      ...closed,
+      employee_id: 'current',
+      employees: { id: 'current', full_name: 'Diana' },
+      ended_at: null,
+    };
+    const { repository, query } = setup();
+    query.then = (resolve) => {
+      const minimumEnd = query.or.mock.calls[0][0].split('ended_at.gte.')[1];
+      const data = [closed, replacement, other, expired, current].filter(
+        ({ ended_at }) => ended_at === null || ended_at >= minimumEnd,
+      );
+      return Promise.resolve({ data, error: null }).then(resolve);
+    };
+    await expect(repository.findLeaderCandidates()).resolves.toMatchObject({
+      architects: [{ id: 'bea' }, { id: 'current' }],
+      scrumMasters: [],
+    });
+    const check = setup([closed, replacement]).repository;
+    await expect(check.hasActiveEmployeeRole('ana', 'architect')).resolves.toBe(
+      false,
+    );
+    await expect(check.hasActiveEmployeeRole('ana', 'qa')).resolves.toBe(true);
+  });
 
   it('mapea y deduplica candidatos con el rol vigente', async () => {
     const employee = {

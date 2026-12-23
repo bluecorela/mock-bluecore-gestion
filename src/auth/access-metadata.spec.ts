@@ -34,12 +34,12 @@ function handler(controller: { prototype: object }, name: string): Handler {
 
 describe('Marcas de acceso en controllers', () => {
   it.each(['preview', 'create'])(
-    'sprints/%s solo Admin y Arquitecto',
+    'sprints/%s admite roles del portal antes de comprobar la designación',
     (name) => {
-      expect(meta(ROLES_KEY, handler(SprintsController, name))).toEqual([
-        'Admin',
-        'Arquitecto',
-      ]);
+      expect(
+        meta(ROLES_KEY, handler(SprintsController, name)) ??
+          meta(ROLES_KEY, SprintsController),
+      ).toEqual(['Admin', 'Scrum Master', 'Arquitecto']);
     },
   );
   it.each(['preview', 'apply'])('carga/%s admite Scrum Master', (name) => {

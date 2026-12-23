@@ -8,15 +8,19 @@ import {
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { OrganizationService } from '../../organization/services/organization.service';
 import { mapSprintItem } from '../mappers/sprint-item.mapper';
-import { LoadConfirmationService } from './load-confirmation.service';
-import { buildStoryEmployeeMaps } from './story-load.context';
+import {
+  LoadConfirmationService,
+  requireStoryLoadToken,
+} from './load-confirmation.service';
+import { sprintErrorException } from '../sprint-error-codes';
+import { buildStoryLoadPlan } from './story-load.context';
 import { UpdateStoryByCodeDto } from './story-load.dto';
 import {
+  canConfirmStoryLoad,
   normalizeStoryRows,
-  planStoryLoad,
-  StoryLoadContext,
+  publicStoryLoadPlan,
 } from './story-load.planner';
-import { StoryLoadRepository } from './story-load.repository';
+import { mapLoadStory, StoryLoadRepository } from './story-load.repository';
 
 @Injectable()
 export class StoryUpdateService {
@@ -31,9 +35,18 @@ export class StoryUpdateService {
     user: AuthenticatedUser,
     dto: UpdateStoryByCodeDto,
   ) {
-    const { match, input, ctx, row } = await this.prepare(code, user, dto);
-    const plan = planStoryLoad([row], ctx);
-    const issued = plan.errors.length ? null : this.confirmations.issue(input);
+    const { match, input, plan } = await this.prepare(code, user, dto);
+    const issued = canConfirmStoryLoad(plan)
+      ? this.confirmations.issue(input)
+      : null;
+    const {
+      updates,
+      errors,
+      blocked,
+      skipped,
+      assigneeConfirmations,
+      warnings,
+    } = publicStoryLoadPlan(plan);
     return {
       story: {
         code: match.code,
@@ -42,8 +55,13 @@ export class StoryUpdateService {
         teamId: match.sprints.team_id,
         teamName: match.sprints.teams.name,
       },
-      changes: plan.updates[0]?.changes ?? {},
-      errors: plan.errors.map(({ message }) => message),
+      changes: updates[0]?.changes ?? {},
+      update: updates[0] ?? null,
+      blocked,
+      skipped,
+      assigneeConfirmations,
+      warnings,
+      errors,
       confirmationToken: issued?.token ?? null,
       expiresAt: issued?.expiresAt ?? null,
     };
@@ -54,18 +72,13 @@ export class StoryUpdateService {
     user: AuthenticatedUser,
     dto: UpdateStoryByCodeDto,
   ) {
-    const { match, input, ctx, row } = await this.prepare(code, user, dto);
-    if (!dto.confirmationToken)
-      throw new BadRequestException(
-        'Falta confirmationToken; genera la vista previa primero',
-      );
+    const { match, input, plan } = await this.prepare(code, user, dto);
     const { confirmationId } = this.confirmations.verify(
-      dto.confirmationToken,
+      requireStoryLoadToken(dto),
       input,
     );
-    const plan = planStoryLoad([row], ctx);
-    if (plan.errors.length)
-      throw new BadRequestException(plan.errors[0].message);
+    if (!canConfirmStoryLoad(plan))
+      throw sprintErrorException('LOAD_PREVIEW_CHANGED');
     const payload = { ...plan.updates[0].dbRow };
     delete payload.code;
     const result = await this.repository.updateStoryById(
@@ -76,7 +89,10 @@ export class StoryUpdateService {
       confirmationId,
       input.employeeId,
     );
-    return mapSprintItem(result);
+    return {
+      ...mapSprintItem(result),
+      assignedEmployeeName: plan.updates[0].assignee?.name ?? null,
+    };
   }
 
   private async prepare(
@@ -99,6 +115,10 @@ export class StoryUpdateService {
         storyPoints: dto.storyPoints,
         estimatedWorkDays: dto.estimatedWorkDays,
         assigneeEmail: dto.assigneeEmail,
+        assigneeName: dto.assigneeName,
+        withoutAssignee: dto.withoutAssignee,
+        externalSource: dto.externalSource,
+        externalKey: dto.externalKey,
         status: dto.status,
       },
     ]);
@@ -107,7 +127,9 @@ export class StoryUpdateService {
     const teamIds =
       user.role === 'Admin'
         ? null
-        : (await this.organization.findTeamsForUser(user)).map(({ id }) => id);
+        : (await this.organization.findLedTeams(user.employeeId)).map(
+            ({ id }) => id,
+          );
     const matches =
       teamIds?.length === 0
         ? []
@@ -119,7 +141,7 @@ export class StoryUpdateService {
     if (matches.length > 1) {
       const names = matches
         .map(({ sprints }) => sprints.name)
-        .sort()
+        .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
         .join(', ');
       throw new ConflictException(
         `El código ${code} aparece en varios sprints (${names}); corrígelo antes de actualizar`,
@@ -130,50 +152,26 @@ export class StoryUpdateService {
       'ARCHITECT',
       'SCRUM_MASTER',
     ]);
-    const [employees, leaders] = await Promise.all([
-      this.organization.findEmployees(match.sprints.team_id),
-      this.organization.findTeamLeaders(match.sprints.team_id),
-    ]);
-    const employeeMaps = buildStoryEmployeeMaps(employees, leaders);
-    const ctx: StoryLoadContext = {
-      sprint: match.sprints,
-      storiesInSprint: [
-        {
-          id: match.id,
-          code: match.code,
-          status: match.status,
-          name: match.name,
-          storyPoints: Number(match.story_points),
-          description: match.description,
-          estimatedWorkDays:
-            match.estimated_work_days == null
-              ? null
-              : Number(match.estimated_work_days),
-          assignedEmployeeId: match.assigned_employee_id,
-        },
-      ],
-      codesElsewhere: new Map(),
-      ...employeeMaps,
-    };
-    const employeeId =
-      story.assigneeEmail &&
-      employeeMaps.employeeIdByEmail.get(story.assigneeEmail);
+    const existing = mapLoadStory(match);
+    const plan = await buildStoryLoadPlan(
+      this.repository,
+      {
+        ...existing.sprint,
+        startDate: match.sprints.start_date,
+        endDate: match.sprints.end_date,
+      },
+      [{ code, ...story }],
+      [existing],
+    );
     return {
       match,
-      ctx,
-      row: { code, ...story },
+      plan,
       input: {
         operation: 'story_update' as const,
-        target: match.id,
+        target: code,
         employeeId: user.employeeId,
-        content: {
-          sprintId: match.sprint_id,
-          story,
-          assignees:
-            employeeId && story.assigneeEmail
-              ? { [story.assigneeEmail]: employeeId }
-              : {},
-        },
+        content: { story },
+        plan,
       },
     };
   }

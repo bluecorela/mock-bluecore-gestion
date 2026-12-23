@@ -1,3 +1,6 @@
+import { GUIA_IMPORTAR_HISTORIAS } from './guides/importar-historias';
+import { OrganizationService } from '../organization/services/organization.service';
+import type { LedTeam } from '../organization/interfaces/organization.interface';
 import {
   Controller,
   Get,
@@ -30,12 +33,21 @@ import { InternalApi } from './internal-api';
 import { PreviewCache } from './preview-cache';
 import { createServer } from './mcp-server.factory';
 
+const team: LedTeam = {
+  id: '11111111-1111-4111-8111-111111111111',
+  code: 'local-beta',
+  name: 'Beta',
+  role: 'ARCHITECT',
+};
+const findLedTeams = jest.fn().mockResolvedValue([team]);
+const organization = { findLedTeams } as unknown as OrganizationService;
+
 describe('MCP', () => {
   it.each([
-    ['Scrum Master', 5],
-    ['Arquitecto', 6],
-    ['Admin', 11],
-    ['Ingeniero de Software', 5],
+    ['Scrum Master', 7],
+    ['Arquitecto', 9],
+    ['Admin', 16],
+    ['Ingeniero de Software', 9],
   ])('tools/list de %s', async (role, count) => {
     const server = createServer(
       new InternalApi('http://unused', 'token', {
@@ -44,6 +56,12 @@ describe('MCP', () => {
       }),
       { role, supabaseUserId: 'user' },
       new PreviewCache(),
+      [
+        {
+          ...team,
+          role: role === 'Scrum Master' ? 'SCRUM_MASTER' : 'ARCHITECT',
+        },
+      ],
     );
     const client = new Client({ name: 'test', version: '1' });
     const [clientTransport, serverTransport] =
@@ -53,7 +71,28 @@ describe('MCP', () => {
     try {
       const { tools } = await client.listTools();
       expect(tools).toHaveLength(count);
+      expect(client.getInstructions()).toContain(
+        'llama antes a guia_importar_historias',
+      );
+      expect(client.getInstructions()?.length).toBeLessThanOrEqual(1024);
+      expect(
+        tools.find(({ name }) => name === 'guia_importar_historias')
+          ?.annotations,
+      ).toEqual({ readOnlyHint: true });
+      const guide = await client.callTool({ name: 'guia_importar_historias' });
+      expect(guide.content).toEqual([
+        { type: 'text', text: GUIA_IMPORTAR_HISTORIAS },
+      ]);
+      expect(
+        Boolean(
+          tools.find(({ name }) => name === 'listar_equipos')?.inputSchema
+            .properties?.incluir_inactivos,
+        ),
+      ).toBe(role === 'Admin');
+
       for (const name of [
+        'crear_equipo',
+        'editar_equipo',
         'crear_usuarios',
         'cambiar_rol',
         'mover_de_equipo',
@@ -65,7 +104,7 @@ describe('MCP', () => {
       for (const name of [
         'cargar_historias',
         'actualizar_historia',
-        ...(role === 'Admin' || role === 'Arquitecto' ? ['crear_sprint'] : []),
+        ...(role !== 'Scrum Master' ? ['crear_sprint'] : []),
       ]) {
         expect(
           tools
@@ -74,8 +113,19 @@ describe('MCP', () => {
         ).toBe(true);
       }
       expect(tools.some((tool) => tool.name === 'crear_sprint')).toBe(
-        role === 'Admin' || role === 'Arquitecto',
+        role !== 'Scrum Master',
       );
+      expect(
+        tools.find(({ name }) => name === 'listar_coberturas')?.annotations,
+      ).toMatchObject({ readOnlyHint: true });
+      const planCoverage = tools.find(
+        ({ name }) => name === 'planificar_cobertura',
+      );
+      if (role === 'Scrum Master') expect(planCoverage).toBeUndefined();
+      else
+        expect(planCoverage?.annotations).toMatchObject({
+          readOnlyHint: false,
+        });
     } finally {
       await client.close();
       await server.close();
@@ -100,6 +150,7 @@ describe('MCP', () => {
       api,
       { role: 'Scrum Master', supabaseUserId: 'a' },
       new PreviewCache(),
+      [team],
     );
     const client = new Client({ name: 'test', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
@@ -147,13 +198,19 @@ describe('MCP', () => {
       new ConfigService({ PORT: 3001 }),
       internal,
       new PreviewCache(),
+      organization,
     );
     const req = {
       headers: { authorization: 'Bearer token' },
-      user: { role: 'Arquitecto', supabaseUserId: 'a' },
+      user: { role: 'Arquitecto', supabaseUserId: 'a', employeeId: 'empleado' },
       body: { jsonrpc: '2.0', method: 'tools/list', id: 1 },
     } as AuthenticatedRequest;
     try {
+      findLedTeams
+        .mockClear()
+        .mockResolvedValueOnce([team])
+        .mockResolvedValueOnce([]);
+      const factorySpy = jest.spyOn(factory, 'createServer');
       const responses = [new EventEmitter(), new EventEmitter()];
       for (const res of responses) {
         await controller.handle(req, res as Response);
@@ -161,6 +218,11 @@ describe('MCP', () => {
         res.emit('close');
         await new Promise<void>((resolve) => setImmediate(resolve));
       }
+      expect(findLedTeams.mock.calls).toEqual([['empleado'], ['empleado']]);
+      expect(factorySpy.mock.calls.map((call) => call[3])).toEqual([
+        [team],
+        [],
+      ]);
       expect(handle.mock.instances[0]).not.toBe(handle.mock.instances[1]);
       expect(transportClose).toHaveBeenCalled();
       expect(serverClose).toHaveBeenCalledTimes(2);
@@ -176,6 +238,7 @@ describe('MCP', () => {
         providers: [
           PreviewCache,
           InternalCallService,
+          { provide: OrganizationService, useValue: organization },
           {
             provide: ConfigService,
             useValue: new ConfigService({ PORT: 3001 }),
@@ -213,7 +276,11 @@ describe('Regresiones de MCP', () => {
   const req = () =>
     ({
       headers: { authorization: 'Bearer token' },
-      user: { role: 'Arquitecto', supabaseUserId: 'usuario-supabase' },
+      user: {
+        role: 'Arquitecto',
+        supabaseUserId: 'usuario-supabase',
+        employeeId: 'empleado',
+      },
       body: {},
     }) as AuthenticatedRequest;
   const controller = (cache = new PreviewCache()) =>
@@ -221,6 +288,7 @@ describe('Regresiones de MCP', () => {
       new ConfigService({ PORT: 3001 }),
       new InternalCallService(),
       cache,
+      organization,
     );
 
   it('pasa el ID Supabase a las escrituras y reutiliza la caché entre peticiones', async () => {
@@ -322,6 +390,7 @@ describe('Regresiones de MCP', () => {
       providers: [
         PreviewCache,
         InternalCallService,
+        { provide: OrganizationService, useValue: organization },
         McpAuthGuard,
         McpThrottlerGuard,
         {
@@ -390,5 +459,176 @@ describe('Regresiones de MCP', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('Ámbito de equipos en el SDK MCP', () => {
+  const me = { role: 'Arquitecto', supabaseUserId: 'usuario' };
+  const foreignId = '22222222-2222-4222-8222-222222222222';
+  const sprintId = '33333333-3333-4333-8333-333333333333';
+  const noTools =
+    'El MCP está disponible solo para líderes (Admin, Arquitecto o Scrum Master designados)';
+  const sprintInput = {
+    proyecto_id: sprintId,
+    fecha_inicio: '2026-12-01',
+    fecha_fin: '2026-12-15',
+  };
+  const loadInput = {
+    plataforma: 'ninguna',
+    equipo_id: team.id,
+    sprint_id: sprintId,
+    historias: [{ nombre: 'Una HU', puntos: 1 }],
+  };
+
+  async function withClient(
+    api: InternalApi,
+    cache: PreviewCache,
+    ledTeams: readonly LedTeam[],
+    use: (client: Client) => Promise<void>,
+  ) {
+    const server = createServer(api, me, cache, ledTeams);
+    const client = new Client({ name: 'prueba', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      await use(client);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  }
+
+  function setup() {
+    const api = new InternalApi('http://unused', 'token', {
+      name: 'x',
+      value: 's',
+    });
+    const get = jest.spyOn(api, 'get').mockResolvedValue({ assignments: [] });
+    const post = jest.spyOn(api, 'post').mockResolvedValue({
+      errors: [],
+      confirmationToken: 'firmado',
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    return { api, get, post, cache: new PreviewCache() };
+  }
+
+  it('valida la plataforma y rechaza origen por HU en el transporte MCP', async () => {
+    const { api, post, cache } = setup();
+    await withClient(api, cache, [team], async (client) => {
+      const { plataforma, ...load } = loadInput;
+      for (const [name, args] of [
+        ['cargar_historias', load],
+        [
+          'crear_sprint',
+          { ...sprintInput, equipo_id: team.id, historias: load.historias },
+        ],
+      ] as const) {
+        const missing = await client.callTool({ name, arguments: args });
+        expect(missing).toMatchObject({
+          isError: true,
+          content: [
+            {
+              text: expect.stringContaining(
+                'Pregunta al usuario la plataforma',
+              ),
+            },
+          ],
+        });
+        const legacy = await client.callTool({
+          name,
+          arguments: {
+            ...args,
+            plataforma,
+            historias: [{ ...load.historias[0], origen: 'jira' }],
+          },
+        });
+        expect(legacy).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('origen') }],
+        });
+      }
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('rechaza todos los equipo_id ajenos sin llamar a la API y lista solo Beta', async () => {
+    const { api, get, post, cache } = setup();
+    await withClient(api, cache, [team], async (client) => {
+      for (const [name, args] of [
+        ['listar_sprints', {}],
+        ['listar_historias', { sprint_id: sprintId }],
+        ['cargar_historias', { ...loadInput, sprint_id: 1 }],
+        ['crear_sprint', sprintInput],
+      ] as const) {
+        const result = await client.callTool({
+          name,
+          arguments: { ...args, equipo_id: foreignId },
+        });
+        expect(result).toMatchObject({
+          isError: true,
+          content: [{ type: 'text', text: expect.stringMatching(/equipo/) }],
+        });
+      }
+      expect(get).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+      const result = await client.callTool({ name: 'listar_equipos' });
+      expect(result).toMatchObject({
+        content: [{ type: 'text', text: expect.stringContaining('Beta') }],
+      });
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledWith(`/v2/teams/${team.id}/organization`);
+    });
+  });
+
+  it('solo permite crear sprints donde la designación es de Arquitecto', async () => {
+    const { api, post, cache } = setup();
+    await withClient(
+      api,
+      cache,
+      [team, { ...team, id: foreignId, role: 'SCRUM_MASTER' }],
+      async (client) => {
+        await expect(
+          client.callTool({
+            name: 'crear_sprint',
+            arguments: { ...sprintInput, equipo_id: foreignId },
+          }),
+        ).resolves.toMatchObject({ isError: true });
+        expect(post).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  it('informa el motivo y bloquea la confirmación anterior tras el reemplazo', async () => {
+    const { api, cache, post } = setup();
+    await withClient(api, cache, [team], async (client) => {
+      const preview = await client.callTool({
+        name: 'cargar_historias',
+        arguments: loadInput,
+      });
+      expect(preview.isError).not.toBe(true);
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    post.mockClear();
+    await withClient(api, cache, [], async (client) => {
+      expect(client.getInstructions()).toBe(noTools);
+      await expect(client.listTools()).resolves.toEqual({ tools: [] });
+      for (const name of [
+        'cargar_historias',
+        'guia_importar_historias',
+        'herramienta_inexistente',
+      ]) {
+        await expect(
+          client.callTool({
+            name,
+            arguments: { ...loadInput, confirmar: true },
+          }),
+        ).resolves.toMatchObject({
+          isError: true,
+          content: [{ type: 'text', text: noTools }],
+        });
+      }
+    });
+    expect(post).not.toHaveBeenCalled();
   });
 });

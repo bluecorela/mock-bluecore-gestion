@@ -1,4 +1,8 @@
-import { BadRequestException, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { SupabaseClient } from '../supabase/supabase.client';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
@@ -25,6 +29,15 @@ describe('AuthService', () => {
     onVacation: false,
     replacementStartSprintId: null,
   } satisfies Personnel;
+  const version = '2026-12-16T12:00:00.123456+00:00';
+  const profileWithoutChanges = {
+    authProfile: {
+      email: personnel.email,
+      name: personnel.name,
+      status: personnel.status,
+    },
+    compensation: { employeeId: personnel.id, version, restoreProfile: {} },
+  };
   const authApi = {
     getUser: jest.fn(),
     signInWithPassword: jest.fn(),
@@ -33,6 +46,7 @@ describe('AuthService', () => {
       listUsers: jest.fn(),
       updateUserById: jest.fn(),
       createUser: jest.fn(),
+      deleteUser: jest.fn(),
     },
   };
   const supabaseClient = {
@@ -46,7 +60,9 @@ describe('AuthService', () => {
     getModulesByRole: jest.fn(),
     getMaintenanceStatus: jest.fn(),
     getPersonnelById: jest.fn(),
-    updatePersonnel: jest.fn(),
+    restorePersonnelProfile: jest.fn(),
+    changePersonnelRole: jest.fn(),
+    findLeadershipOptions: jest.fn(),
     getPersonnelAuthUserId: jest.fn(),
   } as unknown as SupabaseDataService;
   const service = new AuthService(supabaseClient, dataService);
@@ -230,6 +246,16 @@ describe('AuthService', () => {
       .spyOn(dataService, 'getMaintenanceStatus')
       .mockResolvedValue({ active: false });
 
+    const ledTeams = [
+      {
+        id: 'beta',
+        code: 'local-beta',
+        name: 'Beta',
+        role: 'ARCHITECT' as const,
+      },
+    ];
+    dataService.findLedTeams = jest.fn().mockResolvedValue(ledTeams);
+
     await expect(
       service.getBootstrap({
         supabaseUserId: authUser.id,
@@ -245,6 +271,7 @@ describe('AuthService', () => {
       }),
     ).resolves.toMatchObject({
       sidebarModules: [{ id: 'home' }],
+      ledTeams,
       maintenance: { active: false },
       user: { personnelId: personnel.id },
     });
@@ -253,13 +280,233 @@ describe('AuthService', () => {
   it('rejects a role that requires a team when no team is assigned', async () => {
     jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
 
+    jest
+      .spyOn(dataService, 'changePersonnelRole')
+      .mockRejectedValue(
+        new BadRequestException('El rol Ingeniero de Software requiere equipo'),
+      );
+
     await expect(
       service.updateUser(personnel.id, {
         role: 'Ingeniero de Software',
         teamId: null,
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(dataService.updatePersonnel).not.toHaveBeenCalled();
+    expect(dataService.restorePersonnelProfile).not.toHaveBeenCalled();
+  });
+
+  describe('cambio de rol con liderazgo', () => {
+    const teamId = '22222222-2222-4222-8222-222222222222';
+    const designate = { teamId, replace: false, expectedLeaderId: null };
+    const designation = {
+      teamId,
+      teamName: 'Beta',
+      role: 'Scrum Master',
+      action: 'designated',
+    } as const;
+
+    beforeEach(() => {
+      jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
+    });
+
+    it.each([undefined, 'Arquitecto', 'Admin'] as const)(
+      'rechaza una designación si el rol solicitado es %s',
+      async (role) => {
+        await expect(
+          service.updateUser(personnel.id, { role, designate }),
+        ).rejects.toBeInstanceOf(BadRequestException);
+        expect(dataService.changePersonnelRole).not.toHaveBeenCalled();
+        expect(dataService.restorePersonnelProfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it('permite guardar el perfil de un líder sin cambiar su rol', async () => {
+      jest.spyOn(dataService, 'getPersonnelAuthUserId').mockResolvedValue(null);
+      jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+        personnel,
+        designation: null,
+        ...profileWithoutChanges,
+      });
+      authApi.admin.listUsers.mockResolvedValue({
+        data: { users: [] },
+        error: null,
+      });
+      await expect(
+        service.updateUser(personnel.id, { role: 'Arquitecto' }),
+      ).resolves.toMatchObject({
+        ok: true,
+        user: personnel,
+        designation: null,
+      });
+      expect(dataService.changePersonnelRole).toHaveBeenCalledWith(
+        personnel.id,
+        expect.objectContaining({ role: undefined }),
+        undefined,
+      );
+    });
+
+    it('propaga TEAM_INACTIVE antes de cambiar el usuario de Auth', async () => {
+      const conflict = new ConflictException({
+        code: 'TEAM_INACTIVE',
+        message: 'El equipo Beta está inactivo',
+        statusCode: 409,
+      });
+      jest
+        .spyOn(dataService, 'changePersonnelRole')
+        .mockRejectedValueOnce(conflict);
+
+      await expect(
+        service.updateUser(personnel.id, { teamId: 'beta' }),
+      ).rejects.toBe(conflict);
+      expect(authApi.admin.updateUserById).not.toHaveBeenCalled();
+      expect(dataService.restorePersonnelProfile).not.toHaveBeenCalled();
+    });
+
+    it('revierte los datos de acceso, conserva el rol y la designación y devuelve un error con aviso', async () => {
+      const updated = {
+        ...personnel,
+        role: 'Scrum Master',
+        email: 'nueva@example.com',
+      };
+      const compensation = {
+        employeeId: personnel.id,
+        version,
+        restoreProfile: {
+          email: personnel.email,
+          status: 'leave',
+          terminatedAt: null,
+          fullName: personnel.name,
+        },
+      };
+      jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+        personnel: updated,
+        designation,
+        authProfile: {
+          email: updated.email,
+          name: 'Nombre nuevo',
+          status: 'activo',
+        },
+        compensation,
+      });
+      jest
+        .spyOn(dataService, 'getPersonnelAuthUserId')
+        .mockResolvedValue(authUser.id);
+      authApi.admin.getUserById.mockResolvedValue({
+        data: { user: authUser },
+        error: null,
+      });
+      authApi.admin.updateUserById.mockRejectedValueOnce(
+        new Error('Auth no disponible'),
+      );
+
+      await expect(
+        service.updateUser(personnel.id, {
+          role: 'Scrum Master',
+          teamId: 'beta',
+          email: updated.email,
+          name: 'Nombre nuevo',
+          status: 'activo',
+          designate,
+        }),
+      ).rejects.toMatchObject({
+        response: {
+          statusCode: 400,
+          ok: false,
+          message: 'Auth no disponible',
+          designation,
+          warning:
+            'Rol y designación guardados. Se conservaron los datos de acceso anteriores. Vuelve a editar solo los datos de acceso.',
+        },
+      });
+      expect(dataService.changePersonnelRole).toHaveBeenCalledWith(
+        personnel.id,
+        expect.objectContaining({ role: 'Scrum Master', teamId: 'beta' }),
+        designate,
+      );
+      expect(dataService.restorePersonnelProfile).toHaveBeenCalledWith(
+        compensation,
+        false,
+      );
+    });
+
+    it.each([null, designation])(
+      'sincroniza Auth con los valores de la RPC si falla la relectura (%j)',
+      async (confirmedDesignation) => {
+        const authProfile = {
+          email: 'nueva@example.com',
+          name: 'Nombre nuevo',
+          status: 'activo',
+        } as const;
+        jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+          ...profileWithoutChanges,
+          personnel: null,
+          designation: confirmedDesignation,
+          authProfile,
+        });
+        jest
+          .spyOn(dataService, 'getPersonnelAuthUserId')
+          .mockResolvedValue(authUser.id);
+        authApi.admin.getUserById.mockResolvedValue({
+          data: { user: authUser },
+          error: null,
+        });
+        authApi.admin.updateUserById.mockResolvedValue({ error: null });
+
+        await expect(
+          service.updateUser(personnel.id, {
+            role: 'Scrum Master',
+            email: 'Nueva@example.com',
+            name: ' Nombre nuevo ',
+            status: 'activo',
+            ...(confirmedDesignation ? { designate } : {}),
+          }),
+        ).resolves.toEqual({
+          ok: true,
+          user: null,
+          emailSent: false,
+          designation: confirmedDesignation,
+          warning: undefined,
+        });
+        expect(authApi.admin.updateUserById).toHaveBeenCalledWith(
+          authUser.id,
+          expect.objectContaining({
+            email: authProfile.email,
+            ban_duration: 'none',
+            user_metadata: expect.objectContaining({
+              name: authProfile.name,
+              status: authProfile.status,
+              role: 'Scrum Master',
+            }),
+          }),
+        );
+        expect(dataService.restorePersonnelProfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it('devuelve las opciones resueltas para el equipo que se añade en el PATCH', async () => {
+      const options = {
+        currentLeadership: [],
+        teams: [
+          {
+            teamId,
+            teamName: 'Beta',
+            hasActiveProject: true,
+            currentLeader: null,
+          },
+        ],
+      };
+      jest
+        .spyOn(dataService, 'findLeadershipOptions')
+        .mockResolvedValue(options);
+      await expect(
+        service.getLeadershipOptions(personnel.id, 'Scrum Master', 'beta'),
+      ).resolves.toBe(options);
+      expect(dataService.findLeadershipOptions).toHaveBeenCalledWith(
+        personnel.id,
+        'Scrum Master',
+        'beta',
+      );
+    });
   });
 
   it('updates an existing Supabase Auth user', async () => {
@@ -269,9 +516,12 @@ describe('AuthService', () => {
       status: 'inactivo',
     } satisfies Personnel;
     jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
-    jest
-      .spyOn(dataService, 'updatePersonnel')
-      .mockResolvedValue(updatedPersonnel);
+    jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+      personnel: updatedPersonnel,
+      designation: null,
+      ...profileWithoutChanges,
+      authProfile: updatedPersonnel,
+    });
     jest
       .spyOn(dataService, 'getPersonnelAuthUserId')
       .mockResolvedValue(authUser.id);
@@ -303,11 +553,29 @@ describe('AuthService', () => {
     );
   });
 
-  it('restores the personnel profile when the Auth update fails', async () => {
+  it('revierte correo, estado y nombre y devuelve el error de Auth sin designación', async () => {
     jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
-    jest
-      .spyOn(dataService, 'updatePersonnel')
-      .mockResolvedValue({ ...personnel, name: 'Nuevo nombre' });
+    const compensation = {
+      employeeId: personnel.id,
+      version,
+      restoreProfile: {
+        fullName: personnel.name,
+        email: personnel.email,
+        status: 'active',
+        terminatedAt: null,
+      },
+    };
+    const authProfile = {
+      name: 'Nuevo nombre',
+      email: 'nueva@example.com',
+      status: 'inactivo',
+    } as const;
+    jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+      personnel: null,
+      designation: null,
+      authProfile,
+      compensation,
+    });
     jest
       .spyOn(dataService, 'getPersonnelAuthUserId')
       .mockResolvedValue(authUser.id);
@@ -316,40 +584,46 @@ describe('AuthService', () => {
       error: null,
     });
     authApi.admin.updateUserById.mockResolvedValue({
-      error: new Error('Auth unavailable'),
+      error: new Error('Correo ocupado en Auth'),
     });
 
-    await expect(
-      service.updateUser(personnel.id, { name: 'Nuevo nombre' }),
-    ).rejects.toBeInstanceOf(BadRequestException);
-    expect(dataService.updatePersonnel).toHaveBeenLastCalledWith(
-      personnel.id,
-      expect.objectContaining({ name: personnel.name }),
-      { allowHistoricalRoles: true },
+    await expect(service.updateUser(personnel.id, authProfile)).rejects.toThrow(
+      'Correo ocupado en Auth',
+    );
+    expect(dataService.restorePersonnelProfile).toHaveBeenCalledWith(
+      compensation,
+      true,
     );
   });
 
   it.each([
-    ['Pasante', true],
-    ['Creador de Bienestar', true],
-    ['Pasante', false],
-    ['Creador de Bienestar', false],
+    ['Pasante', 'INTERN', true],
+    ['Creador de Bienestar', 'WELLBEING_CREATOR', true],
+    ['Pasante', 'INTERN', false],
+    ['Creador de Bienestar', 'WELLBEING_CREATOR', false],
   ] as const)(
-    'restaura el rol histórico %s al fallar Auth (cuenta existente: %s)',
-    async (role, hasAuthAccess) => {
+    'restaura el rol histórico %s (%s) al fallar Auth (cuenta existente: %s)',
+    async (role, roleCode, hasAuthAccess) => {
       const historicalPersonnel = { ...personnel, role };
+      const compensation = {
+        employeeId: personnel.id,
+        version,
+        restoreProfile: { roleCode, expectedCurrentRoleCode: 'QA_ENGINEER' },
+      };
       const authError = new BadRequestException('Auth no disponible');
       jest
         .spyOn(dataService, 'getPersonnelById')
         .mockResolvedValue(historicalPersonnel);
-      jest
-        .spyOn(dataService, 'updatePersonnel')
-        .mockResolvedValueOnce({
+      jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValueOnce({
+        personnel: {
           ...personnel,
           role: 'Ingeniero de QA',
           teamId: 'equipo-qa',
-        })
-        .mockResolvedValueOnce(historicalPersonnel);
+        },
+        designation: null,
+        authProfile: profileWithoutChanges.authProfile,
+        compensation,
+      });
       jest
         .spyOn(dataService, 'getPersonnelAuthUserId')
         .mockResolvedValue(hasAuthAccess ? authUser.id : null);
@@ -373,17 +647,86 @@ describe('AuthService', () => {
           password: 'Temporal123!',
         }),
       ).rejects.toBe(authError);
-      expect(dataService.updatePersonnel).toHaveBeenNthCalledWith(
-        1,
+      expect(dataService.changePersonnelRole).toHaveBeenCalledWith(
         personnel.id,
         expect.objectContaining({ role: 'Ingeniero de QA' }),
+        undefined,
       );
-      expect(dataService.updatePersonnel).toHaveBeenNthCalledWith(
-        2,
-        personnel.id,
-        expect.objectContaining({ role, teamId: null }),
-        { allowHistoricalRoles: true },
+      expect(dataService.changePersonnelRole).toHaveBeenCalledTimes(1);
+      expect(dataService.restorePersonnelProfile).toHaveBeenCalledWith(
+        compensation,
+        true,
       );
+    },
+  );
+
+  it.each([
+    'PERSON_IS_LEADER',
+    'ROLE_CHANGED',
+    'PROFILE_CHANGED',
+    'RPC no disponible',
+  ])(
+    'avisa y conserva el rol guardado si la compensación falla con %s',
+    async (error) => {
+      const updated = {
+        ...personnel,
+        role: 'Scrum Master',
+        email: 'nueva@example.com',
+        status: 'inactivo',
+      } as const;
+      const compensation = {
+        employeeId: personnel.id,
+        version,
+        restoreProfile: {
+          roleCode: 'ARCHITECT',
+          expectedCurrentRoleCode: 'SCRUM_MASTER',
+          email: personnel.email,
+          status: 'active',
+          terminatedAt: null,
+        },
+      };
+      jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
+      jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValueOnce({
+        personnel: updated,
+        designation: null,
+        authProfile: updated,
+        compensation,
+      });
+      const restore = jest.spyOn(dataService, 'restorePersonnelProfile');
+      restore.mockRejectedValueOnce(
+        new ConflictException({
+          code: error,
+          message: 'Hubo una edición posterior',
+        }),
+      );
+      jest
+        .spyOn(dataService, 'getPersonnelAuthUserId')
+        .mockRejectedValue(new Error('Auth no disponible'));
+
+      await expect(
+        service.updateUser(personnel.id, {
+          role: 'Scrum Master',
+          email: updated.email,
+          status: updated.status,
+        }),
+      ).rejects.toMatchObject({
+        response: {
+          statusCode: 400,
+          ok: false,
+          message: 'Auth no disponible',
+          designation: null,
+          warning: 'Rol guardado; no se pudo actualizar el acceso, revísalo',
+        },
+      });
+      expect(dataService.restorePersonnelProfile).toHaveBeenCalledWith(
+        compensation,
+        true,
+      );
+      if (error === 'PERSON_IS_LEADER' || error === 'ROLE_CHANGED') {
+        expect(restore).toHaveBeenNthCalledWith(2, compensation, false);
+      } else {
+        expect(restore).toHaveBeenCalledTimes(1);
+      }
     },
   );
 
@@ -406,15 +749,19 @@ describe('AuthService', () => {
     );
   });
 
-  it('creates and links Supabase Auth access for personnel without an account', async () => {
+  it('crea y vincula una cuenta bloqueada para un perfil inactivo sin acceso', async () => {
     const updatedPersonnel = {
       ...personnel,
       email: 'new-access@bluecorela.com',
+      status: 'inactivo',
     } satisfies Personnel;
     jest.spyOn(dataService, 'getPersonnelById').mockResolvedValue(personnel);
-    jest
-      .spyOn(dataService, 'updatePersonnel')
-      .mockResolvedValue(updatedPersonnel);
+    jest.spyOn(dataService, 'changePersonnelRole').mockResolvedValue({
+      personnel: updatedPersonnel,
+      designation: null,
+      ...profileWithoutChanges,
+      authProfile: updatedPersonnel,
+    });
     jest.spyOn(dataService, 'getPersonnelAuthUserId').mockResolvedValue(null);
     authApi.admin.listUsers.mockResolvedValue({
       data: { users: [] },
@@ -429,6 +776,7 @@ describe('AuthService', () => {
     await expect(
       service.updateUser(personnel.id, {
         email: updatedPersonnel.email ?? undefined,
+        status: 'inactivo',
         password: 'Temporary123!',
         sendPasswordEmail: false,
       }),
@@ -442,6 +790,7 @@ describe('AuthService', () => {
       expect.objectContaining({
         email: updatedPersonnel.email,
         password: 'Temporary123!',
+        ban_duration: '876000h',
       }),
     );
     expect(dataService.linkPersonnelToAuthUser).toHaveBeenCalledWith(
@@ -449,6 +798,38 @@ describe('AuthService', () => {
       'new-auth-user-id',
     );
   });
+  it('revierte el alta en Auth y conserva el conflicto TEAM_INACTIVE', async () => {
+    const conflict = new ConflictException({
+      code: 'TEAM_INACTIVE',
+      message: 'El equipo Equipo está inactivo',
+      statusCode: 409,
+    });
+    const creationData = {
+      getPersonnelByEmail: jest.fn().mockResolvedValue(null),
+      createPersonnel: jest.fn().mockRejectedValue(conflict),
+    };
+    const creationService = new AuthService(
+      supabaseClient,
+      creationData as unknown as SupabaseDataService,
+    );
+    authApi.admin.createUser.mockResolvedValue({
+      data: { user: authUser },
+      error: null,
+    });
+    authApi.admin.deleteUser.mockResolvedValue({ error: null });
+
+    await expect(
+      creationService.createUser({
+        name: 'Ana',
+        email: authUser.email,
+        teamId: 'equipo',
+        role: 'Arquitecto',
+        password: 'ClaveTemporal123!',
+      }),
+    ).rejects.toBe(conflict);
+    expect(authApi.admin.deleteUser).toHaveBeenCalledWith(authUser.id);
+  });
+
   it('propaga createdBy interno al alta de personal sin exponerlo en Auth', async () => {
     const createPersonnel = jest
       .fn()

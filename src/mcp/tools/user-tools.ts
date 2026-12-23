@@ -10,6 +10,7 @@ import type {
   PreviewResponse,
   RowResult,
   UserAdminOperation,
+  UserResult,
 } from '../../user-admin/user-admin.types';
 
 const rol = z.enum([
@@ -20,24 +21,33 @@ const rol = z.enum([
 ]);
 const correo = z.string().trim().toLowerCase().pipe(z.email());
 const confirmar = z.boolean().default(false);
+const reemplazar = z.boolean().optional();
 const createRow = z.object({
   nombre: z.string().trim().min(1),
   correo,
   rol,
   equipo_id: z.guid(),
   designar_como_lider: z.boolean().optional(),
+  reemplazar,
 });
 export const userSchemas = {
   crear_usuarios: z.object({
     usuarios: z.array(createRow).min(1).max(10),
     confirmar,
   }),
-  cambiar_rol: z.object({ correo, rol, confirmar }),
+  cambiar_rol: z.object({
+    correo,
+    rol,
+    equipo_id: z.union([z.guid(), z.literal('ninguno')]).optional(),
+    reemplazar,
+    confirmar,
+  }),
   mover_de_equipo: z.object({
     correo,
     equipo_destino_id: z.guid(),
     equipo_origen_id: z.guid().optional(),
     designar_como_lider: z.boolean().optional(),
+    reemplazar,
     confirmar,
   }),
   designar_lider: z.object({
@@ -45,6 +55,7 @@ export const userSchemas = {
     correo,
     equipo_id: z.guid(),
     rol: z.enum(['Arquitecto', 'Scrum Master']),
+    reemplazar,
     confirmar,
   }),
   listar_usuarios: z.object({
@@ -58,18 +69,37 @@ const files =
   ' Si el Admin entrega un archivo o una tabla, interprétalo y llama con confirmar=false; nunca inventes correos, roles ni equipos: si falta un dato o es ambiguo, pregunta.';
 const leaders =
   ' Antes de marcar designar_como_lider (o de llamar a designar_lider), pregunta por cada persona: «¿Quieres designar a <nombre> como <ARQUITECTO|SCRUM MASTER> de <equipo>?» y márcalo solo si responde que sí; nunca lo deduzcas del rol.';
+const withoutDesignation =
+  ' Si el Admin dice no, puedes repetir la vista previa con designar_como_lider=false.';
+const replacement =
+  ' Si ya hay otro líder, pregunta al Admin y espera su sí o no. Genera otra vista previa con reemplazar=true solo si dice sí. Si dice no, conserva al líder y omite la designación.';
 export const userDescriptions = {
-  crear_usuarios: confirmation + files + leaders + ' Crea de 1 a 10 usuarios.',
-  cambiar_rol: confirmation + files + ' Cambia el rol de una persona.',
+  crear_usuarios:
+    confirmation +
+    files +
+    leaders +
+    replacement +
+    withoutDesignation +
+    ' Crea de 1 a 10 usuarios.',
+  cambiar_rol:
+    confirmation +
+    files +
+    ' Cambia el rol y puede designar como Arquitecto o Scrum Master. Si hay varios equipos, pide al Admin elegir uno o «ninguno». Si hay otro líder, pregunta al Admin y espera su sí o no. Repite la vista previa pasando reemplazar=true para sí o false para cambiar solo el rol. Si falla la aplicación, la confirmación se consume; genera una nueva vista previa.',
   mover_de_equipo:
-    confirmation + files + leaders + ' Mueve una persona de equipo.',
+    confirmation +
+    files +
+    leaders +
+    replacement +
+    withoutDesignation +
+    ' Mueve una persona de equipo.',
   designar_lider:
     confirmation +
     files +
     leaders +
-    ' Designa al líder; si no es integrante, también lo mueve al equipo y, si era SM del origen, deja de serlo.',
+    replacement +
+    ' Designa al líder. Si debe moverlo y es SM del origen, cierra primero ese cargo.',
   listar_usuarios:
-    'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos y los equipos que lidera (campo lidera).',
+    'Busca usuarios por correo, nombre o equipo; devuelve nombre, correo, rol, equipos con cargo y los equipos que lidera (campo lidera).',
 };
 
 type Input = CreateRow | RoleRow | MoveRow | DesignateRow;
@@ -85,7 +115,6 @@ const suggestions: Record<
 > = {
   reenviar_correo: 'Reenvía el correo desde la web',
   designar_lider: 'Usa designar_lider',
-  quitar_sm_origen: 'Quita el SM del equipo de origen en Equipos',
 };
 
 export function createUserTools(
@@ -171,7 +200,11 @@ export function createUserTools(
         results.push({ ...result, row: i + 1 });
       }
       const retry = results
-        .filter((row) => row.estado === 'falló')
+        .filter(
+          (row) =>
+            row.estado === 'falló' ||
+            row.estado === 'cargo de origen cerrado, movimiento fallido',
+        )
         .map((row) => row.correo);
       const followup = results
         .filter((row) => row.pendientes?.length)
@@ -227,8 +260,28 @@ export function createUserTools(
         if (query.equipo_id !== undefined)
           params.set('equipo_id', query.equipo_id);
         const suffix = params.size ? '?' + params.toString() : '';
+        const users = await api.get<UserResult[]>('/v2/admin/users' + suffix);
         return textResult(
-          JSON.stringify(await api.get('/v2/admin/users' + suffix), null, 2),
+          JSON.stringify(
+            users.map((user) => {
+              const memberCargo =
+                user.rol === 'Arquitecto' || user.rol === 'Scrum Master'
+                  ? `${user.rol} (integrante)`
+                  : user.rol;
+              const teams = new Map(
+                user.equipos.map((team) => [
+                  team.id,
+                  { ...team, cargo: memberCargo },
+                ]),
+              );
+              for (const { id, nombre, cargo } of user.lidera) {
+                teams.set(id, { id, nombre, cargo: `${cargo} líder` });
+              }
+              return { ...user, equipos: [...teams.values()] };
+            }),
+            null,
+            2,
+          ),
         );
       } catch (error) {
         if (!(error instanceof Error)) throw error;

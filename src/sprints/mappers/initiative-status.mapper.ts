@@ -1,8 +1,23 @@
+import { panamaDate } from '../../coverages/panama-date';
+import type { Sprint } from '../interfaces/sprint.interface';
+
+export function initiativeReferenceDate(
+  sprint: Pick<Sprint, 'status' | 'closedAt' | 'endDate'> | null,
+): string | undefined {
+  if (sprint?.status !== 'completed' && sprint?.status !== 'cancelled') {
+    return undefined;
+  }
+  return sprint.closedAt
+    ? panamaDate(new Date(sprint.closedAt))
+    : sprint.endDate;
+}
+
 export function calculateInitiativeStatus(
   startDate: string,
   endDate: string,
   progress: number,
   storedStatus?: unknown,
+  referenceDate = new Date().toISOString().slice(0, 10),
 ): string {
   if (storedStatus === 'completed' || storedStatus === 'cancelled') {
     return storedStatus;
@@ -11,12 +26,7 @@ export function calculateInitiativeStatus(
 
   const start = new Date(`${startDate.slice(0, 10)}T00:00:00Z`).getTime();
   const end = new Date(`${endDate.slice(0, 10)}T00:00:00Z`).getTime();
-  const today = new Date();
-  const current = Date.UTC(
-    today.getUTCFullYear(),
-    today.getUTCMonth(),
-    today.getUTCDate(),
-  );
+  const current = new Date(`${referenceDate}T00:00:00Z`).getTime();
 
   if (current > end) return 'at_risk';
 

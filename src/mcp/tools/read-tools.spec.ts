@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { InternalApi, ApiError } from '../internal-api';
+import { sprintReference } from './sprint-reference';
 import { createReadTools } from './read-tools';
 
 it('traduce historias y resuelve el responsable por employees del equipo', async () => {
@@ -16,6 +17,8 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
             : [
                 {
                   code: 'HU-1',
+                  externalSource: 'azure',
+                  externalKey: 'HU-28',
                   name: 'Una HU',
                   storyPoints: 3,
                   status: 'in_progress',
@@ -44,11 +47,13 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
   );
   const result = await tools.listar_historias({
     equipo_id: 't',
-    sprint_id: 's',
+    sprint_id: '11111111-1111-4111-8111-111111111111',
   });
   expect(JSON.parse(result.content[0].text)).toEqual([
     {
       codigo: 'HU-1',
+      origen: 'azure',
+      referencia: 'HU-28',
       nombre: 'Una HU',
       puntos: 3,
       estado: 'En progreso',
@@ -57,6 +62,8 @@ it('traduce historias y resuelve el responsable por employees del equipo', async
     },
     {
       codigo: 'HU-2',
+      origen: null,
+      referencia: null,
       nombre: 'Otra',
       puntos: 0,
       estado: 'Planificada',
@@ -93,7 +100,12 @@ it('solo devuelve proyectos de asignaciones sin fecha de fin', async () => {
   expect(
     JSON.parse((await createReadTools(api).listar_equipos()).content[0].text),
   ).toEqual([
-    { id: 't', nombre: 'Equipo', proyectos: [{ id: 'p', nombre: 'Activo' }] },
+    {
+      id: 't',
+      nombre: 'Equipo',
+      estado: 'activo',
+      proyectos: [{ id: 'p', nombre: 'Activo' }],
+    },
   ]);
 });
 
@@ -132,7 +144,7 @@ it('registra las tres lecturas con el SDK y valida schemas Zod 4', async () => {
   );
   server.registerTool(
     'listar_historias',
-    { inputSchema: { equipo_id: z.guid(), sprint_id: z.guid() } },
+    { inputSchema: { equipo_id: z.guid(), sprint_id: sprintReference } },
     reads.listar_historias,
   );
   const client = new Client({ name: 'prueba', version: '1.0.0' });
@@ -154,6 +166,16 @@ it('registra las tres lecturas con el SDK y valida schemas Zod 4', async () => {
       arguments: { equipo_id: '11111111-1111-1111-1111-111111111111' },
     });
     expect(result.content).toEqual([{ type: 'text', text: '[]' }]);
+    const sprint = await client.callTool({
+      name: 'listar_historias',
+      arguments: {
+        equipo_id: '11111111-1111-1111-1111-111111111111',
+        sprint_id: 5,
+      },
+    });
+    expect(sprint.content).toEqual([
+      { type: 'text', text: 'No existe Sprint-5 en este equipo' },
+    ]);
     const invalid = await client.callTool({
       name: 'listar_sprints',
       arguments: { equipo_id: 'inválido' },
@@ -200,7 +222,7 @@ it.each(['architect', 'scrumMaster'])(
     );
     const result = await tools.listar_historias({
       equipo_id: 't',
-      sprint_id: 's',
+      sprint_id: '11111111-1111-4111-8111-111111111111',
     });
     expect(JSON.parse(result.content[0].text)[0].responsable).toBe(
       'lider@bluecore.co',
@@ -234,8 +256,13 @@ it('conserva los equipos cuya organización falla con ApiError', async () => {
     ),
   ).listar_equipos();
   expect(JSON.parse(result.content[0].text)).toEqual([
-    { id: 'a', nombre: 'A', proyectos: [] },
-    { id: 'b', nombre: 'B', proyectos: [{ id: 'p', nombre: 'Proyecto' }] },
+    { id: 'a', nombre: 'A', estado: 'activo', proyectos: [] },
+    {
+      id: 'b',
+      nombre: 'B',
+      estado: 'activo',
+      proyectos: [{ id: 'p', nombre: 'Proyecto' }],
+    },
   ]);
 });
 
@@ -277,3 +304,81 @@ it.each([403, 404])(
     ).toEqual({ isError: true, content: [{ type: 'text', text: message }] });
   },
 );
+
+describe('referencias a Sprint-N', () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const sprint = {
+    id,
+    name: 'Sprint-26',
+    displayNumber: 26,
+    sprintNumber: 2,
+    status: 'planned',
+  };
+  const fetchFn = jest.fn(async (url: string) =>
+    Response.json(
+      url.endsWith('/sprints')
+        ? [sprint]
+        : url.endsWith('/organization')
+          ? { leaders: {} }
+          : [],
+    ),
+  );
+  const tools = createReadTools(
+    new InternalApi(
+      'http://x/api',
+      't',
+      { name: 'x-bluecore-mcp-internal', value: 'secret' },
+      fetchFn,
+    ),
+  );
+
+  beforeEach(() => fetchFn.mockClear());
+
+  it('lista el nombre y el número visible', async () => {
+    const result = await tools.listar_sprints({ equipo_id: 't' });
+    expect(JSON.parse(result.content[0].text)).toEqual([
+      expect.objectContaining({ id, nombre: 'Sprint-26', numero: 26 }),
+    ]);
+  });
+
+  it.each(['sPrInT-26', '26', 26, id])(
+    'resuelve %s al UUID de sprint',
+    async (sprint_id) => {
+      expect(
+        (await tools.listar_historias({ equipo_id: 't', sprint_id })).content[0]
+          .text,
+      ).toBe('[]');
+      expect(fetchFn).toHaveBeenCalledWith(
+        `http://x/api/v2/teams/t/sprints/${id}/stories`,
+        expect.anything(),
+      );
+      expect(fetchFn).toHaveBeenCalledTimes(sprint_id === id ? 3 : 4);
+    },
+  );
+
+  it('rechaza el número interno si no existe un sprint con esa N', async () => {
+    expect(
+      await tools.listar_historias({ equipo_id: 't', sprint_id: '2' }),
+    ).toMatchObject({
+      isError: true,
+      content: [{ text: 'No existe Sprint-2 en este equipo' }],
+    });
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([100000, '100000', 'Sprint-100000'])(
+    'rechaza %s antes de consultar la lista de sprints',
+    async (sprint_id) => {
+      if (typeof sprint_id === 'number') {
+        expect(sprintReference.safeParse(sprint_id).success).toBe(false);
+      }
+      expect(
+        await tools.listar_historias({ equipo_id: 't', sprint_id }),
+      ).toMatchObject({
+        isError: true,
+        content: [{ text: 'El número de sprint debe estar entre 1 y 99999' }],
+      });
+      expect(fetchFn).not.toHaveBeenCalled();
+    },
+  );
+});

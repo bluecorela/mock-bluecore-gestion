@@ -12,6 +12,7 @@ import {
   IsString,
   IsUUID,
   ValidateNested,
+  ValidateIf,
 } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 import type { AssignableRole, DesignateRow } from './user-admin.types';
@@ -22,7 +23,12 @@ const roles = [
   'Ingeniero de Software',
   'Ingeniero de QA',
 ];
-class EmailDto {
+class UserOperationDto {
+  @ApiProperty({ required: false })
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean({ message: 'reemplazar debe ser booleano' })
+  reemplazar?: boolean;
+
   @ApiProperty({ description: 'Correo de la persona' })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? normalizeEmail(value) : value,
@@ -30,7 +36,7 @@ class EmailDto {
   @IsEmail({}, { message: 'Correo inválido' })
   correo!: string;
 }
-export class RoleRowDto extends EmailDto {
+class AssignableRoleDto extends UserOperationDto {
   @ApiProperty({ enum: roles })
   @IsIn(roles, {
     message:
@@ -38,7 +44,13 @@ export class RoleRowDto extends EmailDto {
   })
   rol!: AssignableRole;
 }
-export class CreateUserRowDto extends RoleRowDto {
+export class RoleRowDto extends AssignableRoleDto {
+  @ApiProperty({ description: 'UUID del equipo o ninguno', required: false })
+  @ValidateIf((_, value) => value !== undefined && value !== 'ninguno')
+  @IsUUID('all', { message: 'El equipo debe ser un UUID o ninguno' })
+  equipo_id?: string;
+}
+export class CreateUserRowDto extends AssignableRoleDto {
   @ApiProperty({ description: 'Nombre de la persona' })
   @IsString()
   @IsNotEmpty({ message: 'El nombre es obligatorio' })
@@ -60,7 +72,7 @@ export class CreateUsersDto {
   @Type(() => CreateUserRowDto)
   usuarios!: CreateUserRowDto[];
 }
-export class MoveRowDto extends EmailDto {
+export class MoveRowDto extends UserOperationDto {
   @ApiProperty({ description: 'UUID del equipo destino' })
   @IsUUID('all', { message: 'El destino debe ser un UUID' })
   equipo_destino_id!: string;
@@ -73,7 +85,7 @@ export class MoveRowDto extends EmailDto {
   @IsBoolean({ message: 'designar_como_lider debe ser booleano' })
   designar_como_lider?: boolean;
 }
-export class DesignateRowDto extends EmailDto {
+export class DesignateRowDto extends UserOperationDto {
   @ApiProperty({ required: false })
   @IsOptional()
   @IsUUID('all', { message: 'El origen debe ser un UUID' })

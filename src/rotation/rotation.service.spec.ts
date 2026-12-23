@@ -1,3 +1,5 @@
+import { GoneException } from '@nestjs/common';
+import { RotationController } from './rotation.controller';
 import { RotationService } from './rotation.service';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
 
@@ -27,11 +29,33 @@ describe('RotationService', () => {
     );
 
     expect(dataService.manageEmployeeMovement).toHaveBeenCalledWith({
-      action: 'rotate',
       personnelId: 'employee-code',
       sourceTeamId: 'gb-web',
       destinationTeamId: 'gb-movil',
       createdBy: 'auth-user-id',
+    });
+  });
+
+  it.each([
+    'MEMBER_HAS_ACTIVE_STORIES',
+    'PERSON_IS_LEADER',
+    'MEMBER_ON_VACATION',
+    'TEAM_INACTIVE',
+    'SAME_TEAM',
+  ])('traduce %s al contrato de rotación', async (code) => {
+    dataService.manageEmployeeMovement.mockRejectedValueOnce({
+      code: 'P0001',
+      details: code,
+      message: 'Motivo',
+    });
+    await expect(
+      service.rotatePersonnel({
+        personnelId: 'employee-code',
+        sourceTeamId: 'alfa',
+        destinationTeamId: 'beta',
+      }),
+    ).rejects.toMatchObject({
+      response: { code, message: 'Motivo', statusCode: 409 },
     });
   });
 
@@ -50,42 +74,24 @@ describe('RotationService', () => {
     Object.assign(dataService, {
       getTeams: jest.fn().mockResolvedValue([]),
       getPersonnel: jest.fn().mockResolvedValue([multiTeamEmployee]),
-      getVacationingPersonnel: jest.fn().mockResolvedValue([]),
+      getVacationingPersonnel: jest
+        .fn()
+        .mockResolvedValue([{ id: 'holder', onVacation: true }]),
       getRotationHistory: jest.fn().mockResolvedValue([]),
     });
 
     await expect(service.getContext()).resolves.toMatchObject({
       vacationPool: [multiTeamEmployee],
+      vacationingPersonnel: [{ id: 'holder', onVacation: true }],
     });
   });
 
-  it('registers the replacement when starting a vacation', async () => {
-    await service.sendOnVacation({
-      personnelId: 'employee-code',
-      sourceTeamId: 'gb-web',
-      replacementId: 'replacement-code',
-    });
-
-    expect(dataService.manageEmployeeMovement).toHaveBeenCalledWith(
-      expect.objectContaining({
-        action: 'vacation_start',
-        replacementId: 'replacement-code',
-      }),
-    );
-  });
-
-  it('does not trust the legacy pool source when ending a vacation', async () => {
-    await service.reintegratePersonnel({
-      personnelId: 'employee-code',
-      sourceTeamId: 'pool-de-vacaciones',
-      destinationTeamId: 'gb-web',
-    });
-
-    expect(dataService.manageEmployeeMovement).toHaveBeenCalledWith({
-      action: 'vacation_end',
-      personnelId: 'employee-code',
-      destinationTeamId: 'gb-web',
-      createdBy: undefined,
-    });
-  });
+  it.each(['onVacation', 'reintegrate'] as const)(
+    'retira %s con 410',
+    (action) => {
+      const controller = new RotationController(service);
+      expect(() => controller[action]()).toThrow(GoneException);
+      expect(dataService.manageEmployeeMovement).not.toHaveBeenCalled();
+    },
+  );
 });

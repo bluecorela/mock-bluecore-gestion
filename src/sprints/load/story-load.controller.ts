@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
   ApiOkResponse,
   ApiOperation,
@@ -40,7 +41,8 @@ export class StoryLoadController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Vista previa de la carga de historias' })
   @ApiOkResponse({
-    description: 'Plan de carga y confirmación si no hay errores',
+    description:
+      'Altas, cambios, errores y filas excluidas. Emite token si quedan filas válidas y no hay errores.',
   })
   async preview(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
@@ -58,7 +60,12 @@ export class StoryLoadController {
   @Post()
   @HttpCode(201)
   @ApiOperation({ summary: 'Confirmar la carga de historias' })
-  @ApiCreatedResponse({ description: 'Historias creadas y actualizadas' })
+  @ApiCreatedResponse({
+    description: 'Historias creadas y actualizadas del plan confirmado',
+  })
+  @ApiConflictResponse({
+    description: 'El plan cambió o hubo un conflicto concurrente',
+  })
   async apply(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
     @Param('sprintId', new ParseUUIDPipe()) sprintId: string,
@@ -86,7 +93,10 @@ export class StoryByCodeController {
   @ApiOperation({
     summary: 'Vista previa de la actualización de una HU por código',
   })
-  @ApiOkResponse({ description: 'Cambios y confirmación si no hay errores' })
+  @ApiOkResponse({
+    description:
+      'Cambios, errores y exclusiones. Emite token si la HU puede actualizarse.',
+  })
   preview(
     @Param('code') code: string,
     @CurrentUser() user: AuthenticatedUser,
@@ -99,6 +109,9 @@ export class StoryByCodeController {
   @HttpCode(200)
   @ApiOperation({ summary: 'Confirmar la actualización de una HU por código' })
   @ApiOkResponse({ description: 'HU actualizada' })
+  @ApiConflictResponse({
+    description: 'El plan cambió o hubo un conflicto concurrente',
+  })
   apply(
     @Param('code') code: string,
     @CurrentUser() user: AuthenticatedUser,

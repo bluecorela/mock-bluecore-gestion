@@ -16,7 +16,8 @@ describe('sprint mappers', () => {
       team_id: 'team-id',
       project_id: 'project-id',
       sprint_number: 4,
-      name: 'Sprint-4',
+      display_number: 18,
+      name: 'Sprint-18',
       objective: null,
       status: 'in_progress',
       start_date: '2026-09-01',
@@ -36,6 +37,8 @@ describe('sprint mappers', () => {
       teamId: 'team-id',
       projectId: 'project-id',
       sprintNumber: 4,
+      displayNumber: 18,
+      name: 'Sprint-18',
       committedPoints: 21,
       completedPoints: 13,
     });
@@ -44,6 +47,8 @@ describe('sprint mappers', () => {
   it('maps dashboard aggregate fields', () => {
     const dashboard = mapDashboard({
       sprint_id: 'sprint-id',
+      display_number: 18,
+      name: 'Sprint-18',
       stories_total: 4,
       stories_completed: 2,
       story_points_total: 21,
@@ -51,6 +56,10 @@ describe('sprint mappers', () => {
       completion_percentage: 62,
     });
 
+    expect(dashboard.sprint).toMatchObject({
+      displayNumber: 18,
+      name: 'Sprint-18',
+    });
     expect(dashboard.stories).toMatchObject({
       total: 4,
       completed: 2,

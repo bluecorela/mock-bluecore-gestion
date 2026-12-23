@@ -10,13 +10,17 @@ function query(data: unknown[] = [], error: unknown = null) {
     insert: jest.fn().mockReturnThis(),
     select: jest.fn().mockReturnThis(),
     filter: jest.fn().mockReturnThis(),
+    not: jest.fn().mockReturnThis(),
     is: jest.fn().mockReturnThis(),
     in: jest.fn().mockReturnThis(),
     eq: jest.fn().mockReturnThis(),
     lte: jest.fn().mockReturnThis(),
+    gte: jest.fn().mockReturnThis(),
+    gt: jest.fn().mockReturnThis(),
     order: jest.fn().mockReturnThis(),
     or: jest.fn().mockReturnThis(),
     limit: jest.fn().mockReturnThis(),
+    range: jest.fn().mockReturnThis(),
     then: (resolve: (value: unknown) => unknown) =>
       Promise.resolve({ data, error }).then(resolve),
   };
@@ -45,7 +49,9 @@ describe('UserAdminRepository', () => {
       employee_roles: query([role]),
       team_memberships: query([membership]),
       employee_absences: query(),
-      team_rotation_events: query(),
+      current_absences: query(),
+      team_coverage_assignments: query(),
+      sprint_user_stories: query(),
     };
     from = jest.fn((name: string) => tables[name]);
     listUsers = jest
@@ -69,49 +75,6 @@ describe('UserAdminRepository', () => {
       ],
     }).compile();
     repo = module.get(UserAdminRepository);
-  });
-
-  it('relee roles vigentes del líder por UUID, incluso con correo coincidente', async () => {
-    const leader = {
-      id: 'lider',
-      employeeCode: null,
-      fullName: 'Luis',
-      email: employee.email,
-    };
-    tables.employee_roles = query([
-      { ...role, employee_id: leader.id },
-      { employee_id: leader.id, roles: { code: 'ADMIN', name: 'Admin' } },
-    ]);
-    expect(await repo.loadLeaderPerson(leader)).toMatchObject({
-      id: 'lider',
-      role: 'Arquitecto',
-      activeRoleCodes: ['ARCHITECT', 'ADMIN'],
-    });
-    expect(tables.employee_roles.in).toHaveBeenCalledWith('employee_id', [
-      'lider',
-    ]);
-    const today = new Date().toISOString().slice(0, 10);
-    expect(tables.employee_roles.lte).toHaveBeenCalledWith('started_at', today);
-    expect(tables.employee_roles.or).toHaveBeenCalledWith(
-      `ended_at.is.null,ended_at.gte.${today}`,
-    );
-    expect(tables.employee_roles.order).toHaveBeenCalledWith('is_primary', {
-      ascending: false,
-    });
-    expect(from).not.toHaveBeenCalledWith('employees');
-    expect(listUsers).not.toHaveBeenCalled();
-  });
-
-  it('propaga el error al consultar roles vigentes del líder', async () => {
-    tables.employee_roles = query([], { message: 'interno' });
-    await expect(
-      repo.loadLeaderPerson({
-        id: employee.id,
-        employeeCode: null,
-        fullName: employee.full_name,
-        email: employee.email,
-      }),
-    ).rejects.toThrow('No se pudo cargar roles');
   });
 
   it('normaliza correos y limita las lecturas a las personas y equipos pedidos', async () => {
@@ -223,6 +186,62 @@ describe('UserAdminRepository', () => {
     }
   });
 
+  it('impide designar con un rol reemplazado hoy y conserva la detección de Admin', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-14T12:00:00Z'));
+    try {
+      const open = {
+        employee_id: 'p',
+        role_id: 'qa',
+        started_at: '2026-11-14',
+        ended_at: null,
+        is_primary: true,
+      };
+      tables.employee_roles = query([
+        { ...open, roles: { code: 'QA_ENGINEER', name: 'Ingeniero de QA' } },
+        {
+          ...role,
+          role_id: 'architect',
+          started_at: '2026-11-01',
+          ended_at: '2026-11-14',
+        },
+        {
+          ...open,
+          role_id: 'admin',
+          started_at: '2026-11-01',
+          ended_at: '2026-11-14',
+          roles: { code: 'ADMIN' },
+        },
+      ]);
+      const ctx = await repo.loadContext({
+        emails: ['ana@x.com'],
+        teamIds: ['t'],
+      });
+      expect(ctx.people.get('ana@x.com')?.activeRoleCodes).toEqual([
+        'QA_ENGINEER',
+        'ADMIN',
+      ]);
+      // La restricción de Admin se comprueba aparte de la vigencia del rol de líder.
+      ctx.people.get('ana@x.com')!.activeRoleCodes = ctx.people
+        .get('ana@x.com')!
+        .activeRoleCodes.filter((code) => code !== 'ADMIN');
+      expect(
+        planDesignate(
+          {
+            correo: 'ana@x.com',
+            equipo_id: 't',
+            rol: 'Arquitecto',
+            reemplazar: true,
+          },
+          ctx,
+        ).errors,
+      ).toContain(
+        'La persona no tiene el rol Arquitecto vigente. Cámbiale primero el rol',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('incluye empleados inactivos en el contexto para detectar correos duplicados', async () => {
     tables.employees = query([{ ...employee, status: 'inactive' }]);
     const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });
@@ -278,80 +297,93 @@ describe('UserAdminRepository', () => {
     expect(ctx.people.size).toBe(0);
   });
 
-  it('marca ausencias activas por employee_id', async () => {
-    tables.employee_absences = query([
-      { employee_id: 'p', replacement_employee_id: 'otra' },
-    ]);
+  it.each([
+    'current_absences',
+    'employee_absences',
+    'team_coverage_assignments',
+  ])('marca movimientos vigentes o futuros leídos de %s', async (table) => {
+    tables[table] = query([{ employee_id: 'p' }]);
     const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });
     expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(true);
-    expect(tables.employee_absences.eq).toHaveBeenCalledWith(
-      'status',
-      'active',
-    );
-    expect(tables.employee_absences.in).toHaveBeenCalledWith('employee_id', [
-      'p',
-    ]);
+    expect(tables[table].in).toHaveBeenCalledWith('employee_id', ['p']);
+    expect(from).not.toHaveBeenCalledWith('team_rotation_events');
   });
 
-  it('relee el UUID del SM vigente sin cargar el contexto ni consultar Auth', async () => {
-    const teamId = '12345678-1234-4234-8234-123456789abc';
-    findTeamLeaders.mockResolvedValue({
-      architect: null,
-      scrumMaster: { id: 'sm-vigente' },
+  it('lee coberturas y HU de origen incluso al planificar un equipo nuevo', async () => {
+    tables.team_coverage_assignments = query([{ employee_id: 'p' }]);
+    tables.sprint_user_stories = query([
+      { code: 'HU-8', assigned_employee_id: 'p', sprints: { team_id: 't' } },
+    ]);
+    const ctx = await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: [],
+      forTeamPlan: true,
     });
-    await expect(repo.findCurrentScrumMasterId(teamId)).resolves.toBe(
-      'sm-vigente',
+    const ana = ctx.people.get('ana@x.com');
+    expect(ana?.onVacationOrCovering).toBe(true);
+    expect(ana?.activeStoriesByTeam?.get('t')).toEqual(['HU-8']);
+    expect(tables.team_coverage_assignments.is).toHaveBeenCalledWith(
+      'cancelled_at',
+      null,
     );
-    findTeamLeaders.mockResolvedValue({ architect: null, scrumMaster: null });
-    await expect(repo.findCurrentScrumMasterId(teamId)).resolves.toBeNull();
-    findTeamLeaders.mockRejectedValue(new Error('Consulta no disponible'));
-    await expect(repo.findCurrentScrumMasterId(teamId)).rejects.toThrow(
-      'Consulta no disponible',
-    );
-    expect(findTeamLeaders).toHaveBeenCalledWith(teamId);
-    expect(from).not.toHaveBeenCalled();
-    expect(listUsers).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      [
-        {
-          employee_id: 'p',
-          event_type: 'assignment',
-          to_team_id: 't',
-          from_team_id: 'pool',
-        },
-      ],
-      true,
-    ],
-    [
-      [
-        {
-          employee_id: 'p',
-          event_type: 'unassignment',
-          from_team_id: 't',
-          to_team_id: 'pool',
-        },
-        { employee_id: 'p', event_type: 'assignment', to_team_id: 't' },
-      ],
-      false,
-    ],
-    [
-      [{ employee_id: 'p', event_type: 'assignment', to_team_id: 'otro' }],
-      false,
-    ],
-  ])('resuelve cobertura vigente por equipo: %j', async (events, expected) => {
-    tables.team_rotation_events = query(events);
-    const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });
-    expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(expected);
-    expect(tables.team_rotation_events.in).toHaveBeenCalledWith('employee_id', [
-      'p',
-    ]);
-    expect(tables.team_rotation_events.lte).toHaveBeenCalledWith(
-      'effective_at',
-      expect.any(String),
+  it('enlaza las historias activas con su sprint actual y filtra por su estado', async () => {
+    await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: [],
+      forTeamPlan: true,
+    });
+    expect(tables.sprint_user_stories.select).toHaveBeenCalledWith(
+      'code,assigned_employee_id,sprints!sprint_user_stories_sprint_id_fkey!inner(team_id)',
     );
+    expect(tables.sprint_user_stories.in).toHaveBeenCalledWith(
+      'sprints.status',
+      ['planned', 'in_progress'],
+    );
+  });
+
+  it('carga las HU activas por persona y equipo al preparar un movimiento', async () => {
+    tables.sprint_user_stories = query([
+      { code: 'HU-4', assigned_employee_id: 'p', sprints: { team_id: 't' } },
+    ]);
+    const ctx = await repo.loadContext({
+      emails: ['ana@x.com'],
+      teamIds: ['t'],
+    });
+    expect(ctx.people.get('ana@x.com')?.activeStoriesByTeam?.get('t')).toEqual([
+      'HU-4',
+    ]);
+    expect(tables.sprint_user_stories.in).toHaveBeenCalledWith(
+      'sprints.status',
+      ['planned', 'in_progress'],
+    );
+    expect(tables.sprint_user_stories.not).toHaveBeenCalledWith(
+      'status',
+      'in',
+      '(completed,cancelled)',
+    );
+  });
+
+  it('usa el día de Panamá para ausencias futuras y coberturas abiertas', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-18T00:00:00Z'));
+    try {
+      const ctx = await repo.loadContext({
+        emails: ['ana@x.com'],
+        teamIds: [],
+      });
+      expect(ctx.people.get('ana@x.com')?.onVacationOrCovering).toBe(false);
+      expect(tables.employee_absences.gt).toHaveBeenCalledWith(
+        'start_date',
+        '2026-12-17',
+      );
+      expect(tables.team_coverage_assignments.gte).toHaveBeenCalledWith(
+        'end_date',
+        '2026-12-17',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('busca solo correos ausentes en Auth paginado y normaliza sus cruces', async () => {

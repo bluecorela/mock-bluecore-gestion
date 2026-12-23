@@ -3,10 +3,11 @@ import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interfac
 import { StoryLoadService } from '../load/story-load.service';
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
-  NotFoundException,
 } from '@nestjs/common';
 import { OrganizationService } from '../../organization/services/organization.service';
+import { canReadCoverageWarnings } from '../../coverages/coverage-reads';
 import {
   CreateSprintDto,
   PreviewSprintDto,
@@ -16,6 +17,8 @@ import { UpdateSprintInitiativeDto } from '../dto/sprint-items.dto';
 import { SprintsRepository } from '../repositories/sprints.repository';
 import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import type { Sprint, SprintStatus } from '../interfaces/sprint.interface';
+import { NO_SPRINT_DISPLAY_NUMBER_AVAILABLE } from '../sprint-number';
+import { initiativeReferenceDate } from '../mappers/initiative-status.mapper';
 
 @Injectable()
 export class SprintsService {
@@ -83,8 +86,12 @@ export class SprintsService {
       initiativeId,
       this.toInitiativeDatabase(input),
     );
-    if (!row) throw new NotFoundException('Initiative not found');
+    if (!row) throw sprintErrorException('TEAM_INITIATIVE_NOT_FOUND');
     return row;
+  }
+
+  cancelTeamInitiative(teamId: string, initiativeId: string): Promise<void> {
+    return this.repository.cancelTeamInitiative(teamId, initiativeId);
   }
 
   /**
@@ -92,13 +99,21 @@ export class SprintsService {
    * API avoids making the frontend request organization, employees, sprints,
    * history and the selected sprint dashboard independently.
    */
-  async initialContext(teamId: string, today?: string) {
-    const [organization, employees, sprints, activeInitiatives] =
+  async initialContext(
+    teamId: string,
+    user: AuthenticatedUser,
+    today?: string,
+  ) {
+    const organization = await this.organizationService.assertTeamAccess(
+      teamId,
+      user,
+    );
+    const [employees, sprints, activeInitiatives, nextDisplayNumber] =
       await Promise.all([
-        this.organizationService.findTeamOrganization(teamId),
         this.organizationService.findEmployees(teamId),
         this.findByTeam(teamId),
         this.findActiveInitiatives(teamId),
+        this.repository.nextDisplayNumber(teamId),
       ]);
 
     const referenceDate = today ?? this.today();
@@ -125,7 +140,11 @@ export class SprintsService {
 
     const [dashboard, historicalDashboards] = await Promise.all([
       selectedSprint
-        ? this.fullDashboard(teamId, selectedSprint.id)
+        ? this.fullDashboard(
+            teamId,
+            selectedSprint.id,
+            canReadCoverageWarnings(user, organization.leaders),
+          )
         : Promise.resolve(null),
       this.historyDashboard(teamId, 3, sprints),
     ]);
@@ -135,7 +154,10 @@ export class SprintsService {
       employees,
       sprints,
       selectedSprint,
+      nextDisplayNumber,
       dashboard,
+      assignableEmployees: dashboard?.assignableEmployees ?? [],
+      coverageWarnings: dashboard?.coverageWarnings ?? [],
       activeInitiatives,
       historicalDashboards,
     };
@@ -208,7 +230,23 @@ export class SprintsService {
   ) {
     this.assertStoryInput(input);
     const leaders = await this.assertCreatable(teamId, input);
+    if (
+      input.displayNumber !== undefined &&
+      (await this.repository.hasDisplayNumber(teamId, input.displayNumber))
+    ) {
+      throw sprintErrorException(
+        'SPRINT_NUMBER_TAKEN',
+        `Ya existe Sprint-${input.displayNumber} en este equipo`,
+      );
+    }
+    const displayNumber =
+      input.displayNumber ?? (await this.repository.nextDisplayNumber(teamId));
+    if (displayNumber === null) {
+      throw new BadRequestException(NO_SPRINT_DISPLAY_NUMBER_AVAILABLE);
+    }
     const sprint = {
+      displayNumber,
+      name: `Sprint-${displayNumber}`,
       projectId: input.projectId,
       startDate: input.startDate,
       endDate: input.endDate,
@@ -225,13 +263,17 @@ export class SprintsService {
       ? await this.storyLoad.previewNewSprint(
           teamId,
           user,
-          this.signedSprint(input, leaders),
+          { ...this.signedSprint(input, leaders), displayNumber },
           { stories: input.stories },
         )
       : {
           creates: [],
           updates: [],
           errors: [],
+          blocked: [],
+          skipped: [],
+          assigneeConfirmations: [],
+          warnings: [],
           confirmationToken: null,
           expiresAt: null,
         };
@@ -248,6 +290,7 @@ export class SprintsService {
       endDate: input.endDate,
       objective: input.objective,
       committedPoints: input.committedPoints,
+      displayNumber: input.displayNumber,
       architectId: leaders.architect!.id,
       scrumMasterId: leaders.scrumMaster?.id,
     };
@@ -267,6 +310,9 @@ export class SprintsService {
     const normalized = this.signedSprint(input, leaders);
     const payload = {
       project_id: normalized.projectId,
+      ...(normalized.displayNumber !== undefined && {
+        display_number: normalized.displayNumber,
+      }),
       objective: normalized.objective?.trim() || null,
       start_date: normalized.startDate,
       end_date: normalized.endDate,
@@ -287,13 +333,31 @@ export class SprintsService {
     );
   }
 
-  async update(teamId: string, sprintId: string, input: UpdateSprintDto) {
+  async update(
+    teamId: string,
+    sprintId: string,
+    input: UpdateSprintDto,
+    user: AuthenticatedUser,
+  ) {
     const sprint = await this.requireSprint(teamId, sprintId);
-    if (!['planned', 'in_progress'].includes(sprint.status)) {
-      throw sprintErrorException(
+    const open = sprint.status === 'planned' || sprint.status === 'in_progress';
+    const changesConfiguration = Object.entries(input).some(
+      ([field, value]) =>
+        field !== 'name' && field !== 'displayNumber' && value !== undefined,
+    );
+    const closedError = () =>
+      sprintErrorException(
         'SPRINT_NOT_WRITABLE',
-        'Solo se puede actualizar un sprint planificado o en curso',
+        'Solo se puede cambiar el número de un sprint completado o cancelado',
       );
+    if (!open && changesConfiguration) throw closedError();
+    const changingNumber =
+      input.displayNumber !== undefined &&
+      input.displayNumber !== sprint.displayNumber;
+    if (changingNumber) {
+      await this.organizationService.assertTeamLeader(teamId, user, [
+        'ARCHITECT',
+      ]);
     }
     if (
       sprint.status === 'in_progress' &&
@@ -304,18 +368,20 @@ export class SprintsService {
         'La fecha de inicio no se puede modificar en un sprint en curso',
       );
     }
-    const startDate = input.startDate ?? sprint.startDate;
-    const endDate = input.endDate ?? sprint.endDate;
-    this.assertDates(startDate, endDate);
-    await this.assertProjectAssignment(
-      teamId,
-      input.projectId ?? sprint.projectId,
-      startDate,
-      endDate,
-    );
+    if (open) {
+      const startDate = input.startDate ?? sprint.startDate;
+      const endDate = input.endDate ?? sprint.endDate;
+      this.assertDates(startDate, endDate);
+      await this.assertProjectAssignment(
+        teamId,
+        input.projectId ?? sprint.projectId,
+        startDate,
+        endDate,
+      );
+    }
     const updates: Record<string, unknown> = {
       ...(input.projectId !== undefined && { project_id: input.projectId }),
-      ...(input.name !== undefined && { name: input.name }),
+      ...(changingNumber && { display_number: input.displayNumber }),
       ...(input.objective !== undefined && { objective: input.objective }),
       ...(input.startDate !== undefined && { start_date: input.startDate }),
       ...(input.endDate !== undefined && { end_date: input.endDate }),
@@ -323,13 +389,23 @@ export class SprintsService {
         committed_points: input.committedPoints,
       }),
     };
+    if (Object.keys(updates).length === 0) return sprint;
     const updatedSprint = await this.repository.update(
       teamId,
       sprintId,
       updates,
+      changesConfiguration ? sprint.status : undefined,
     );
-    if (!updatedSprint) throw sprintErrorException('SPRINT_NOT_FOUND');
-    return updatedSprint;
+    if (updatedSprint) return updatedSprint;
+    if (!changesConfiguration) throw sprintErrorException('SPRINT_NOT_FOUND');
+
+    const current = await this.requireSprint(teamId, sprintId);
+    if (current.status === 'completed' || current.status === 'cancelled') {
+      throw closedError();
+    }
+    throw new ConflictException(
+      'El estado del sprint cambió; vuelve a intentarlo',
+    );
   }
 
   remove(teamId: string, sprintId: string) {
@@ -430,7 +506,24 @@ export class SprintsService {
     };
   }
 
-  async dashboard(teamId: string, sprintId: string) {
+  async dashboard(
+    teamId: string,
+    sprintId: string,
+    { includeCoverageDetails = false } = {},
+  ) {
+    const { dashboard } = await this.buildDashboard(
+      teamId,
+      sprintId,
+      includeCoverageDetails,
+    );
+    return dashboard;
+  }
+
+  private async buildDashboard(
+    teamId: string,
+    sprintId: string,
+    includeCoverageDetails: boolean,
+  ) {
     const dashboard = await this.repository.findDashboard(teamId, sprintId);
     if (!dashboard) throw sprintErrorException('SPRINT_NOT_FOUND');
     const [initiatives, stories, sprint, transfers, incomingTransfers] =
@@ -441,6 +534,17 @@ export class SprintsService {
         this.repository.findTransfersOut(sprintId),
         this.repository.findTransfersIn(sprintId),
       ]);
+    const [assignableEmployees, coverageWarnings] =
+      sprint && includeCoverageDetails
+        ? await Promise.all([
+            this.repository.findAssignableEmployees(
+              sprint.teamId,
+              sprint.startDate,
+              sprint.endDate,
+            ),
+            this.repository.findCoverageWarnings(sprint.teamId, null),
+          ])
+        : [[], []];
     const storyCounts = stories.reduce<{
       planned: number;
       inProgress: number;
@@ -481,7 +585,9 @@ export class SprintsService {
       destination.storyIds.add(transfer.storyId);
     }
     const transferredOut = [...destinations.values()]
-      .sort((a, b) => a.sprintName.localeCompare(b.sprintName))
+      .sort((a, b) =>
+        a.sprintName.localeCompare(b.sprintName, undefined, { numeric: true }),
+      )
       .map(({ sprintId, sprintName, storyIds }) => ({
         sprintId,
         sprintName,
@@ -532,8 +638,10 @@ export class SprintsService {
       },
       scopePoints,
     );
-    return {
+    const result = {
       ...dashboard,
+      assignableEmployees,
+      coverageWarnings,
       sprint: {
         ...dashboard.sprint,
         closedScopePoints: sprint?.closedScopePoints ?? null,
@@ -555,16 +663,25 @@ export class SprintsService {
       performanceScore,
       performanceRating: this.performanceRating(performanceScore),
     };
+    return { dashboard: result, sprint };
   }
 
-  async fullDashboard(teamId: string, sprintId: string) {
-    const [dashboard, initiatives, stories, bugs, risks] = await Promise.all([
-      this.dashboard(teamId, sprintId),
-      this.itemsRepository.findAll('sprint_initiatives', sprintId),
+  async fullDashboard(
+    teamId: string,
+    sprintId: string,
+    includeCoverageDetails: boolean,
+  ) {
+    const [{ dashboard, sprint }, stories, bugs, risks] = await Promise.all([
+      this.buildDashboard(teamId, sprintId, includeCoverageDetails),
       this.itemsRepository.findAll('sprint_user_stories', sprintId),
       this.itemsRepository.findAll('sprint_bugs', sprintId),
       this.itemsRepository.findAll('sprint_risks', sprintId),
     ]);
+    const initiatives = await this.itemsRepository.findAll(
+      'sprint_initiatives',
+      sprintId,
+      initiativeReferenceDate(sprint),
+    );
     return {
       ...dashboard,
       details: { initiatives, stories, bugs, risks },

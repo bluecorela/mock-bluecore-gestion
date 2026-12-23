@@ -20,6 +20,7 @@ import {
 } from '../auth/access.decorators';
 import type { AuthenticatedRequest } from '../auth/auth.guard';
 import { InternalCallService } from '../auth/internal-call.service';
+import { OrganizationService } from '../organization/services/organization.service';
 import { InternalApi } from './internal-api';
 import { PreviewCache } from './preview-cache';
 import { createServer } from './mcp-server.factory';
@@ -36,6 +37,7 @@ export class McpController {
     private readonly config: ConfigService,
     private readonly internalCall: InternalCallService,
     private readonly cache: PreviewCache,
+    private readonly organization: OrganizationService,
   ) {}
 
   @Post()
@@ -53,7 +55,12 @@ export class McpController {
       token,
       { name: this.internalCall.headerName, value: this.internalCall.secret() },
     );
-    const server = createServer(api, request.user, this.cache);
+    const { user } = request;
+    const ledTeams =
+      user.role !== 'Admin' && user.employeeId
+        ? await this.organization.findLedTeams(user.employeeId)
+        : [];
+    const server = createServer(api, user, this.cache, ledTeams);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
     });

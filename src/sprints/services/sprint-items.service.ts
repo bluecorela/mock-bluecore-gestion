@@ -1,3 +1,4 @@
+import { partialVacationMessage } from '../../coverages/coverage-reads';
 import { sprintErrorException } from '../sprint-error-codes';
 import {
   BadRequestException,
@@ -16,6 +17,7 @@ import {
 } from '../dto/sprint-items.dto';
 import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import { SprintsRepository } from '../repositories/sprints.repository';
+import { initiativeReferenceDate } from '../mappers/initiative-status.mapper';
 
 const tables = {
   initiatives: 'sprint_initiatives',
@@ -33,7 +35,14 @@ export class SprintItemsService {
   ) {}
 
   async findAll(teamId: string, sprintId: string, kind: ItemKind) {
-    await this.requireSprint(teamId, sprintId);
+    const sprint = await this.requireSprint(teamId, sprintId);
+    if (kind === 'initiatives') {
+      return this.repository.findAll(
+        tables.initiatives,
+        sprintId,
+        initiativeReferenceDate(sprint),
+      );
+    }
     return this.repository.findAll(tables[kind], sprintId);
   }
 
@@ -85,10 +94,15 @@ export class SprintItemsService {
       !payload.completed_at
     )
       payload.completed_at = new Date().toISOString();
-    return this.repository.create(tables[kind], {
+    const warnings =
+      kind === 'stories'
+        ? await this.assignmentWarnings(sprint, payload.assigned_employee_id)
+        : [];
+    const row = await this.repository.create(tables[kind], {
       sprint_id: sprintId,
       ...payload,
     });
+    return kind === 'stories' ? { ...row, warnings } : row;
   }
 
   async update(
@@ -103,12 +117,14 @@ export class SprintItemsService {
       | UpdateSprintRiskDto,
   ) {
     const sprint = await this.requireWritableSprint(teamId, sprintId);
+    let currentAssignee: unknown;
     if (kind === 'stories') {
       const currentItems = await this.repository.findAll(
         tables.stories,
         sprintId,
       );
       const current = currentItems.find((item) => item.id === itemId);
+      currentAssignee = current?.assignedEmployeeId;
       const code = (input as UpdateSprintUserStoryDto).code;
       if (current && code !== undefined) {
         if (
@@ -168,6 +184,11 @@ export class SprintItemsService {
       !payload.completed_at
     )
       payload.completed_at = new Date().toISOString();
+    const assignee = Object.hasOwn(payload, 'assigned_employee_id')
+      ? payload.assigned_employee_id
+      : currentAssignee;
+    const warnings =
+      kind === 'stories' ? await this.assignmentWarnings(sprint, assignee) : [];
     const row = await this.repository.update(
       tables[kind],
       sprintId,
@@ -175,7 +196,7 @@ export class SprintItemsService {
       payload,
     );
     if (!row) throw new NotFoundException('Registro del sprint no encontrado');
-    return row;
+    return kind === 'stories' ? { ...row, warnings } : row;
   }
 
   async remove(
@@ -184,6 +205,14 @@ export class SprintItemsService {
     itemId: string,
     kind: ItemKind,
   ) {
+    if (kind === 'initiatives') {
+      const masterCancelled = await this.repository.deleteInitiative(
+        teamId,
+        sprintId,
+        itemId,
+      );
+      return { masterCancelled };
+    }
     await this.requireWritableSprint(teamId, sprintId);
     if (!(await this.repository.remove(tables[kind], sprintId, itemId)))
       throw new NotFoundException('Registro del sprint no encontrado');
@@ -210,6 +239,27 @@ export class SprintItemsService {
     );
     if (!story) throw sprintErrorException('STORY_NOT_FOUND');
     return story;
+  }
+
+  private async assignmentWarnings(
+    sprint: Awaited<ReturnType<SprintItemsService['requireSprint']>>,
+    assignee: unknown,
+  ) {
+    if (typeof assignee !== 'string' || !assignee) return [];
+    const person = await this.repository.findStoryAssignee(
+      sprint.teamId,
+      sprint.startDate,
+      sprint.endDate,
+      assignee,
+    );
+    return person?.onVacation?.kind === 'parcial'
+      ? [
+          {
+            code: 'ASSIGNEE_PARTIAL_VACATION',
+            message: partialVacationMessage(person.name),
+          },
+        ]
+      : [];
   }
 
   private async requireSprint(teamId: string, sprintId: string) {

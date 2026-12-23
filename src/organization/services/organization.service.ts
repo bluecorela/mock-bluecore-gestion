@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { HISTORICAL_ROLE_CODES } from '../../auth/auth.constants';
+import { hasTeamLeaderRole } from '../interfaces/organization.interface';
 import { ReplaceTeamLeaderDto } from '../dto/team-leader.dto';
 import type {
   TeamLeaders,
@@ -49,6 +50,10 @@ export class OrganizationService {
 
   findProjects(clientId?: string) {
     return this.repository.findProjects(clientId);
+  }
+
+  findProjectsOverview() {
+    return this.repository.findProjectsOverview();
   }
 
   async createProject(input: CreateProjectDto) {
@@ -105,6 +110,10 @@ export class OrganizationService {
     );
   }
 
+  findLedTeams(employeeId: string) {
+    return this.repository.findLedTeams(employeeId);
+  }
+
   findTeamLeaders(teamId: string): Promise<TeamLeaders> {
     return this.repository.findTeamLeaders(teamId);
   }
@@ -128,6 +137,7 @@ export class OrganizationService {
     role: string,
     input: ReplaceTeamLeaderDto,
     currentUser: AuthenticatedUser,
+    confirmation?: { expectedLeaderId: string | null },
   ): Promise<ReplaceTeamLeaderResult> {
     if (role !== 'architect' && role !== 'scrum-master') {
       throw new BadRequestException('El rol debe ser architect o scrum-master');
@@ -137,6 +147,7 @@ export class OrganizationService {
       role === 'architect' ? 'ARCHITECT' : 'SCRUM_MASTER',
       input.employeeId,
       currentUser.supabaseUserId,
+      ...(confirmation ? [confirmation] : []),
     );
   }
 
@@ -153,15 +164,7 @@ export class OrganizationService {
   ): Promise<void> {
     if (user.role === 'Admin') return;
     const leaders = await this.findTeamLeaders(teamId);
-    if (
-      user.employeeId &&
-      roles.some(
-        (role) =>
-          (role === 'ARCHITECT' ? leaders.architect : leaders.scrumMaster)
-            ?.id === user.employeeId,
-      )
-    )
-      return;
+    if (hasTeamLeaderRole(leaders, user.employeeId, roles)) return;
     throw new ForbiddenException(
       roles.length === 1
         ? 'Solo el Arquitecto del equipo puede realizar esta acción'
@@ -169,10 +172,7 @@ export class OrganizationService {
     );
   }
 
-  async assertTeamAccess(
-    teamId: string,
-    user: AuthenticatedUser,
-  ): Promise<void> {
+  async assertTeamAccess(teamId: string, user: AuthenticatedUser) {
     const organization = await this.repository.findTeamOrganization(teamId);
     if (!organization) throw new NotFoundException('Team not found');
 
@@ -190,6 +190,7 @@ export class OrganizationService {
         'No tiene permisos para acceder a este equipo',
       );
     }
+    return organization;
   }
 
   async assignTeamProjectMember(
