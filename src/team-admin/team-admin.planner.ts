@@ -654,21 +654,19 @@ export function planTeam(
     return plan;
   }
   const name = input.nombre ?? team!.name;
-  const slug = normalizeName(name).replace(/\s+/g, '-');
+  const nameKey = normalizeName(name).replace(/\s+/g, ' ');
+  const slug = nameKey.replace(/ /g, '-');
   if (input.nombre) {
     const collision = ctx.teams.find(
       (other) =>
         other.id !== team?.id &&
-        ((other.code === slug && (team || !other.deleted)) ||
-          (!other.deleted &&
-            normalizeName(other.name) === normalizeName(name))),
+        !other.deleted &&
+        normalizeName(other.name).replace(/\s+/g, ' ') === nameKey,
     );
     if (slug === POOL_TEAM_CODE)
       plan.errores.push('Ese nombre está reservado al Pool de Vacaciones');
     else if (collision)
-      plan.errores.push(
-        `El nombre o código ya lo usa el equipo ${collision.name}`,
-      );
+      plan.errores.push(`El nombre ya lo usa el equipo ${collision.name}`);
   }
   if (input.estado && team) {
     plan.resumen =

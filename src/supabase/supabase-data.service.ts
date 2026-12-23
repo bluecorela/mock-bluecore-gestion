@@ -1245,7 +1245,9 @@ export class SupabaseDataService {
           employee_id: a.employee_id,
           from_team_id: null,
           to_team_id: a.team_id,
-          effective_at: a.end_date,
+          effective_at: new Date(Date.parse(String(a.end_date)) + 86_400_000)
+            .toISOString()
+            .slice(0, 10),
           event_type: 'vacation_end',
         });
     }

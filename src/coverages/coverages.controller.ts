@@ -32,6 +32,7 @@ import {
   CoverageOptionsQuery,
   CoverageResponseDto,
   CoverageTeamQuery,
+  EndAbsenceDto,
   EndCoverageDto,
   PlanCoverageDto,
   RegisterAbsenceDto,
@@ -144,14 +145,15 @@ export class AbsencesController {
   @Post(':id/end')
   @HttpCode(200)
   @ApiOperation({
-    summary: 'Reintegrar o cancelar vacaciones y acortar sus coberturas',
+    summary:
+      'Reintegrar o cancelar vacaciones y elegir si se mantienen las coberturas',
   })
   @ApiOkResponse({ type: AbsenceResponseDto })
   end(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() input: EndCoverageDto,
+    @Body() input: EndAbsenceDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    return this.service.endAbsence(id, input.lastDay, user);
+    return this.service.endAbsence(id, input, user);
   }
 }

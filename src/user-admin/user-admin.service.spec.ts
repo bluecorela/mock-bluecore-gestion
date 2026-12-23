@@ -345,6 +345,33 @@ describe('UserAdminService', () => {
       'admin',
     );
   });
+  it('informa el cambio de rol aplicado si Auth devuelve un warning sin designación', async () => {
+    ctx.people.set(input.correo, person);
+    const row = { correo: input.correo, rol: 'Ingeniero de QA' as const };
+    const preview = await service.previewRole(row, admin);
+    const warning = 'Rol guardado; no se pudo actualizar el acceso, revísalo';
+    auth.updateUser.mockRejectedValueOnce(
+      new BadRequestException({ message: 'Falló el acceso', warning }),
+    );
+    await expect(
+      service.applyRole(row, preview.rows[0].confirmationToken!, admin),
+    ).resolves.toMatchObject({ estado: 'aplicado', detalle: warning });
+  });
+  it('informa el cambio de rol fallido si Auth rechaza sin warning', async () => {
+    ctx.people.set(input.correo, person);
+    const row = { correo: input.correo, rol: 'Ingeniero de QA' as const };
+    const preview = await service.previewRole(row, admin);
+    auth.updateUser.mockRejectedValueOnce(
+      new BadRequestException('No se pudo cambiar el rol'),
+    );
+    await expect(
+      service.applyRole(row, preview.rows[0].confirmationToken!, admin),
+    ).resolves.toMatchObject({
+      estado: 'falló',
+      detalle: 'No se pudo cambiar el rol',
+    });
+  });
+
   describe('confirmación de cambio de rol y designación', () => {
     const teamId = '11111111-1111-4111-8111-111111111111';
     const leaderId = '22222222-2222-4222-8222-222222222222';

@@ -43,8 +43,7 @@ export class TeamsController {
   @ApiResponse({ status: 400, description: 'Datos inválidos' })
   @ApiResponse({
     status: 409,
-    description:
-      'Nombre duplicado o reservado, cliente inactivo o código en conflicto',
+    description: 'Nombre duplicado o reservado, o cliente inactivo',
   })
   async create(@Body() createTeamDto: CreateTeamDto) {
     try {

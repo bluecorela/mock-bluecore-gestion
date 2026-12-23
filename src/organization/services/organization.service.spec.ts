@@ -1114,7 +1114,6 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
           expect.stringContaining('employees!inner'),
         );
         expect(query.eq).toHaveBeenCalledWith('employee_id', 'employee-id');
-        expect(query.eq).toHaveBeenCalledWith('role_id', 'role-id');
         expect(query.lte).toHaveBeenCalledWith('started_at', '2026-11-07');
         expect(query.or).toHaveBeenCalledWith(
           'ended_at.is.null,ended_at.gte.2026-11-07',
@@ -1126,6 +1125,62 @@ describe('OrganizationRepository: líderes con Supabase simulado', () => {
       }
     },
   );
+
+  it('descarta el rol cerrado hoy cuando se abrió otro primario y mantiene el cierre sin sucesor', async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const closed = {
+      employee_id: 'ana',
+      role_id: 'architect',
+      started_at: '2020-01-01',
+      ended_at: today,
+      employees: { id: 'ana', full_name: 'Ana' },
+      roles: { code: 'ARCHITECT' },
+    };
+    const replacement = {
+      ...closed,
+      role_id: 'qa',
+      started_at: today,
+      ended_at: null,
+      is_primary: true,
+      roles: { code: 'QA_ENGINEER' },
+    };
+    const other = {
+      ...closed,
+      employee_id: 'bea',
+      employees: { id: 'bea', full_name: 'Bea' },
+    };
+    const expired = {
+      ...closed,
+      employee_id: 'expired',
+      employees: { id: 'expired', full_name: 'Carla' },
+      ended_at: new Date(Date.parse(today) - 86_400_000)
+        .toISOString()
+        .slice(0, 10),
+    };
+    const current = {
+      ...closed,
+      employee_id: 'current',
+      employees: { id: 'current', full_name: 'Diana' },
+      ended_at: null,
+    };
+    const { repository, query } = setup();
+    query.then = (resolve) => {
+      const minimumEnd = query.or.mock.calls[0][0].split('ended_at.gte.')[1];
+      const data = [closed, replacement, other, expired, current].filter(
+        ({ ended_at }) => ended_at === null || ended_at >= minimumEnd,
+      );
+      return Promise.resolve({ data, error: null }).then(resolve);
+    };
+    await expect(repository.findLeaderCandidates()).resolves.toMatchObject({
+      architects: [{ id: 'bea' }, { id: 'current' }],
+      scrumMasters: [],
+    });
+    const check = setup([closed, replacement]).repository;
+    await expect(check.hasActiveEmployeeRole('ana', 'architect')).resolves.toBe(
+      false,
+    );
+    await expect(check.hasActiveEmployeeRole('ana', 'qa')).resolves.toBe(true);
+  });
 
   it('mapea y deduplica candidatos con el rol vigente', async () => {
     const employee = {

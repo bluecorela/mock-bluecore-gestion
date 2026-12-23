@@ -8,6 +8,10 @@ import { SupabaseClient } from '../supabase/supabase.client';
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
 import type { EmployeeSummary } from '../organization/interfaces/organization.interface';
 import { normalizeEmail } from '../organization/person-resolver';
+import {
+  hasRoleReplacement,
+  type RoleAssignment,
+} from '../organization/role-assignments';
 import { roleNames } from '../organization/role-names';
 import type {
   Person,
@@ -22,10 +26,7 @@ interface EmployeeRow {
   email: string;
   status?: string;
 }
-interface RoleRow {
-  employee_id: string;
-  started_at: string;
-  ended_at: string | null;
+interface RoleRow extends RoleAssignment {
   roles: { code: string; name: string };
 }
 interface MembershipRow {
@@ -290,7 +291,9 @@ export class UserAdminRepository {
     const today = new Date().toISOString().slice(0, 10);
     const roleQuery = database
       .from('employee_roles')
-      .select('employee_id,started_at,ended_at,roles!inner(code,name)')
+      .select(
+        'employee_id,role_id,started_at,ended_at,is_primary,roles!inner(code,name)',
+      )
       .in('employee_id', ids)
       .order('is_primary', { ascending: false })
       .order('started_at', { ascending: false });
@@ -350,10 +353,10 @@ export class UserAdminRepository {
       const assignments = roles.filter(
         (row) => row.employee_id === employee.id,
       );
-      const employeeRoles = assignments
-        .filter((row) => !forRoleChange || row.started_at <= today)
-        .map((row) => row.roles);
-      const primary = employeeRoles[0];
+      const employeeRoles = assignments.filter(
+        (row) => !forRoleChange || row.started_at <= today,
+      );
+      const primary = employeeRoles[0]?.roles;
       const openRole = forRoleChange
         ? assignments.find((row) => row.ended_at === null)?.roles
         : undefined;
@@ -376,7 +379,17 @@ export class UserAdminRepository {
                 : null,
             }
           : {}),
-        activeRoleCodes: [...new Set(employeeRoles.map((role) => role.code))],
+        activeRoleCodes: [
+          ...new Set(
+            employeeRoles
+              .filter(
+                (assignment) =>
+                  assignment.roles.code === 'ADMIN' ||
+                  !hasRoleReplacement(assignment, employeeRoles, today),
+              )
+              .map((assignment) => assignment.roles.code),
+          ),
+        ],
         teamIds,
         authOnly: false,
         inactive: employee.status !== undefined && employee.status !== 'active',

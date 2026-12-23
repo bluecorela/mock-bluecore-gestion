@@ -7,6 +7,7 @@ import {
 const teamErrorCodes = {
   TEAM_NOT_FOUND: 404,
   TEAM_NAME_TAKEN: 409,
+  SAME_TEAM: 409,
   TEAM_IS_POOL: 409,
   TEAM_HAS_OPEN_SPRINT: 409,
   TEAM_HAS_MEMBERS: 409,

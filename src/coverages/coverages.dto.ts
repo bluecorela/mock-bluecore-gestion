@@ -2,6 +2,7 @@ import { Type } from 'class-transformer';
 import {
   ArrayNotEmpty,
   IsArray,
+  IsBoolean,
   IsDateString,
   IsIn,
   IsOptional,
@@ -108,6 +109,13 @@ export class EndCoverageDto {
   lastDay: string;
 }
 
+export class EndAbsenceDto extends EndCoverageDto {
+  @ApiPropertyOptional({ default: false })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsBoolean()
+  keepCoverages?: boolean;
+}
+
 export class CoverageResponseDto extends CoverageInputDto {
   @ApiProperty({ format: 'uuid' })
   id: string;
@@ -178,6 +186,9 @@ export class CoverageListDto {
 }
 
 export class AbsenceListItemDto extends AbsenceResponseDto {
+  @ApiProperty({ type: String, nullable: true })
+  teamName: string | null;
+
   @ApiProperty()
   employeeName: string;
 }

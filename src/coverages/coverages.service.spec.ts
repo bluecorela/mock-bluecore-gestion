@@ -10,9 +10,16 @@ import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
 import { OrganizationService } from '../organization/services/organization.service';
 import { SupabaseClient } from '../supabase/supabase.client';
-import { AbsencesController } from './coverages.controller';
+import {
+  AbsencesController,
+  CoveragesController,
+} from './coverages.controller';
 import { CoveragesService } from './coverages.service';
-import { CoverageDatesDto, PlanCoverageDto } from './coverages.dto';
+import {
+  CoverageDatesDto,
+  EndCoverageDto,
+  PlanCoverageDto,
+} from './coverages.dto';
 import { readCoverageWarnings } from './coverage-reads';
 
 const input = {
@@ -456,6 +463,7 @@ describe('CoveragesService', () => {
   });
 
   it.each([
+    ['P0001', 'ALREADY_STARTED', 409],
     ['P0001', 'COVERAGE_OVERLAP', 409],
     ['P0001', 'COVERAGE_OUTSIDE_ABSENCE', 409],
     ['P0001', 'INVALID_COVERAGE_DATES', 400],
@@ -513,16 +521,90 @@ describe('CoveragesService', () => {
       p_end_date: input.endDate,
       p_updated_by: 'auth',
     });
-    await service.endAbsence('absence', input.endDate, admin);
+    await service.endAbsence('absence', { lastDay: input.endDate }, admin);
     expect(rpc).toHaveBeenLastCalledWith('end_absence', {
       p_absence_id: 'absence',
       p_last_day: input.endDate,
       p_ended_by: 'auth',
+      p_keep_coverages: false,
     });
+    await new AbsencesController(service).end(
+      'absence',
+      { lastDay: input.endDate, keepCoverages: true },
+      admin,
+    );
+    expect(rpc).toHaveBeenLastCalledWith('end_absence', {
+      p_absence_id: 'absence',
+      p_last_day: input.endDate,
+      p_ended_by: 'auth',
+      p_keep_coverages: true,
+    });
+  });
+
+  it('lista el nombre de un equipo inactivo y admite vacaciones sin equipo', async () => {
+    const rows = {
+      select: jest.fn().mockReturnThis(),
+      eq: jest.fn().mockReturnThis(),
+      order: jest.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => unknown) =>
+        Promise.resolve({
+          data: [
+            {
+              ...saved,
+              team: { name: 'Equipo archivado', status: 'inactive' },
+            },
+            { ...saved, id: 'without-team', team_id: null, team: null },
+          ],
+          error: null,
+        }).then(resolve),
+    };
+    from.mockReturnValue(rows);
+    await expect(service.listAbsences()).resolves.toMatchObject([
+      { teamName: 'Equipo archivado' },
+      { teamName: null },
+    ]);
+    expect(rows.select).toHaveBeenCalledWith(
+      expect.stringContaining('team:teams!team_id(name)'),
+    );
+    expect(rows.eq.mock.calls).toEqual([['absence_type', 'vacation']]);
   });
 });
 
 describe('Permisos de ausencias', () => {
+  it.each([true, false, undefined, null, 'true'])(
+    'valida keepCoverages=%p en el cuerpo de la ruta de vacaciones',
+    async (keepCoverages) => {
+      const pipe = new ValidationPipe({
+        transform: true,
+        whitelist: true,
+        forbidNonWhitelisted: true,
+      });
+      const body = {
+        lastDay: input.endDate,
+        ...(keepCoverages !== undefined && { keepCoverages }),
+      };
+      const absencesDto = Reflect.getMetadata(
+        'design:paramtypes',
+        AbsencesController.prototype,
+        'end',
+      )[1] as typeof EndCoverageDto;
+      const coveragesDto = Reflect.getMetadata(
+        'design:paramtypes',
+        CoveragesController.prototype,
+        'end',
+      )[1] as typeof EndCoverageDto;
+      const validate = (metatype: typeof EndCoverageDto) =>
+        pipe.transform(body, { type: 'body', metatype });
+      if (keepCoverages === null || typeof keepCoverages === 'string') {
+        await expect(validate(absencesDto)).rejects.toThrow();
+      } else {
+        await expect(validate(absencesDto)).resolves.toMatchObject(body);
+      }
+      if (keepCoverages !== undefined)
+        await expect(validate(coveragesDto)).rejects.toThrow();
+    },
+  );
+
   it.each([
     admin,
     architect,

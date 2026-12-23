@@ -47,6 +47,9 @@ class TeamPersonDto {
 }
 
 class AdminTeamMemberDto extends TeamPersonDto {
+  @ApiProperty()
+  isMember: boolean;
+
   @ApiProperty({ type: String, nullable: true })
   role: string | null;
 

@@ -738,6 +738,14 @@ describe('Historial de Rotación', () => {
             status: 'completed',
           },
           {
+            id: 'month-end',
+            employee_id: 'ana',
+            team_id: 'other',
+            start_date: '2026-11-29',
+            end_date: '2026-11-30',
+            status: 'completed',
+          },
+          {
             id: 'new',
             employee_id: 'ana',
             team_id: 'team',
@@ -800,10 +808,19 @@ describe('Historial de Rotación', () => {
         ['coverage:c', 'cubriendo-vacaciones'],
         ['absence:other-team:end', 'reintegracion'],
         ['ev', 'vacaciones'],
+        ['absence:month-end:end', 'reintegracion'],
         ['absence:other-team', 'vacaciones'],
         ['legacy-coverage', 'cubriendo-vacaciones'],
+        ['absence:month-end', 'vacaciones'],
+      ]);
+      expect(
+        history.filter(({ type }) => type === 'reintegracion'),
+      ).toMatchObject([
+        { id: 'absence:other-team:end', date: '2026-12-06' },
+        { id: 'absence:month-end:end', date: '2026-12-01' },
       ]);
       expect(history[1]).toMatchObject({
+        date: '2026-12-17',
         personnelId: 'bea',
         fromTeam: 'alfa',
         name: 'Bea',
@@ -815,7 +832,9 @@ describe('Historial de Rotación', () => {
         'absence:new',
         'absence:other-team:end',
         'ev',
+        'absence:month-end:end',
         'absence:other-team',
+        'absence:month-end',
       ]);
       const teamHistory = await module
         .get(SupabaseDataService)

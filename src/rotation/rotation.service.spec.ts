@@ -41,6 +41,7 @@ describe('RotationService', () => {
     'PERSON_IS_LEADER',
     'MEMBER_ON_VACATION',
     'TEAM_INACTIVE',
+    'SAME_TEAM',
   ])('traduce %s al contrato de rotación', async (code) => {
     dataService.manageEmployeeMovement.mockRejectedValueOnce({
       code: 'P0001',

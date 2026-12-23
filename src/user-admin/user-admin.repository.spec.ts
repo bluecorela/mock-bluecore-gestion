@@ -186,6 +186,62 @@ describe('UserAdminRepository', () => {
     }
   });
 
+  it('impide designar con un rol reemplazado hoy y conserva la detección de Admin', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-14T12:00:00Z'));
+    try {
+      const open = {
+        employee_id: 'p',
+        role_id: 'qa',
+        started_at: '2026-11-14',
+        ended_at: null,
+        is_primary: true,
+      };
+      tables.employee_roles = query([
+        { ...open, roles: { code: 'QA_ENGINEER', name: 'Ingeniero de QA' } },
+        {
+          ...role,
+          role_id: 'architect',
+          started_at: '2026-11-01',
+          ended_at: '2026-11-14',
+        },
+        {
+          ...open,
+          role_id: 'admin',
+          started_at: '2026-11-01',
+          ended_at: '2026-11-14',
+          roles: { code: 'ADMIN' },
+        },
+      ]);
+      const ctx = await repo.loadContext({
+        emails: ['ana@x.com'],
+        teamIds: ['t'],
+      });
+      expect(ctx.people.get('ana@x.com')?.activeRoleCodes).toEqual([
+        'QA_ENGINEER',
+        'ADMIN',
+      ]);
+      // La restricción de Admin se comprueba aparte de la vigencia del rol de líder.
+      ctx.people.get('ana@x.com')!.activeRoleCodes = ctx.people
+        .get('ana@x.com')!
+        .activeRoleCodes.filter((code) => code !== 'ADMIN');
+      expect(
+        planDesignate(
+          {
+            correo: 'ana@x.com',
+            equipo_id: 't',
+            rol: 'Arquitecto',
+            reemplazar: true,
+          },
+          ctx,
+        ).errors,
+      ).toContain(
+        'La persona no tiene el rol Arquitecto vigente. Cámbiale primero el rol',
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('incluye empleados inactivos en el contexto para detectar correos duplicados', async () => {
     tables.employees = query([{ ...employee, status: 'inactive' }]);
     const ctx = await repo.loadContext({ emails: ['ana@x.com'], teamIds: [] });

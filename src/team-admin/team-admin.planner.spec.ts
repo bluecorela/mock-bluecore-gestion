@@ -367,6 +367,7 @@ describe('Planificación de equipos', () => {
       id: 'ana',
       name: ana.name,
       role: ana.role,
+      isMember: true,
       leaderRole: null,
       covering: false,
       onVacation: false,
@@ -415,6 +416,7 @@ describe('Planificación de equipos', () => {
         id: 'ana',
         name: ana.name,
         role: ana.role,
+        isMember: true,
         leaderRole: null,
         covering: false,
         onVacation: false,
@@ -462,6 +464,7 @@ describe('Planificación de equipos', () => {
       id: 'ana',
       name: ana.name,
       role: ana.role,
+      isMember: true,
       leaderRole: null,
       covering: true,
       onVacation: false,
@@ -504,22 +507,27 @@ describe('Planificación de equipos', () => {
     ]);
   });
 
-  it('detecta colisiones con equipos inactivos y códigos históricos en renombre', () => {
+  it('detecta nombres de equipos inactivos e ignora sus códigos históricos', () => {
     const { ctx } = fixture();
     ctx.teams.push({
       id: 'old',
       code: 'anterior',
-      name: 'Ináctivo',
+      name: 'Equipo  Ináctivo',
       status: 'inactive',
     });
     expect(
-      planTeam('team_edit', { equipo_id: 'destino', nombre: 'Inactivo' }, ctx)
-        .errores[0],
-    ).toContain('Ináctivo');
-    ctx.teams.at(-1)!.deleted = true;
-    expect(
-      planTeam('team_edit', { equipo_id: 'destino', nombre: 'Anterior' }, ctx)
-        .errores[0],
-    ).toContain('Ináctivo');
+      planTeam(
+        'team_edit',
+        { equipo_id: 'destino', nombre: 'Equipo Inactivo' },
+        ctx,
+      ).errores[0],
+    ).toContain('Equipo  Ináctivo');
+    for (const deleted of [false, true]) {
+      ctx.teams.at(-1)!.deleted = deleted;
+      expect(
+        planTeam('team_edit', { equipo_id: 'destino', nombre: 'Anterior' }, ctx)
+          .errores,
+      ).toEqual([]);
+    }
   });
 });

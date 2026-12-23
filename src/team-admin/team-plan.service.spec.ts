@@ -221,6 +221,7 @@ describe('Confirmación de equipos', () => {
           id: person.id!,
           name: person.name,
           role: person.role,
+          isMember: true,
           leaderRole: null,
           onVacation: false,
           covering: false,

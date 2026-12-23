@@ -9,6 +9,7 @@ import { leaderExceptionFromSupabase } from '../../auth/leader-error-codes';
 import { teamExceptionFromSupabase } from '../../team-admin/team-error-codes';
 import { SupabaseClient } from '../../supabase/supabase.client';
 import { POOL_TEAM_CODE } from '../../user-admin/user-admin.planner';
+import { hasRoleReplacement, type RoleAssignment } from '../role-assignments';
 import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
   TeamLeaders,
@@ -536,16 +537,21 @@ export class OrganizationRepository {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from('employee_roles')
-      .select('employee_id,employees!inner(id)')
+      .select(
+        'employee_id,role_id,started_at,ended_at,is_primary,employees!inner(id)',
+      )
       .eq('employee_id', employeeId)
-      .eq('role_id', roleId)
       .lte('started_at', today)
       .or(`ended_at.is.null,ended_at.gte.${today}`)
       .eq('employees.status', 'active')
-      .is('employees.deleted_at', null)
-      .limit(1);
+      .is('employees.deleted_at', null);
     if (error) this.throwDatabaseError('rol vigente del empleado', error);
-    return (data ?? []).length > 0;
+    const assignments = data ?? [];
+    return assignments.some(
+      (assignment) =>
+        assignment.role_id === roleId &&
+        !hasRoleReplacement(assignment, assignments, today),
+    );
   }
 
   async findLeaderCandidates(): Promise<LeaderCandidates> {
@@ -554,20 +560,24 @@ export class OrganizationRepository {
       .getV2Client()
       .from('employee_roles')
       .select(
-        'employees!inner(id,employee_code,full_name,email),roles!inner(code)',
+        'employee_id,role_id,started_at,ended_at,is_primary,employees!inner(id,employee_code,full_name,email),roles!inner(code)',
       )
       .lte('started_at', today)
       .or(`ended_at.is.null,ended_at.gte.${today}`)
       .eq('employees.status', 'active')
-      .is('employees.deleted_at', null)
-      .in('roles.code', ['ARCHITECT', 'SCRUM_MASTER']);
+      .is('employees.deleted_at', null);
     if (error) this.throwDatabaseError('candidatos a líderes', error);
-    const rows = (data ?? []) as unknown as LeaderEmployeeRow[];
+    const rows = (data ?? []) as unknown as (LeaderEmployeeRow &
+      RoleAssignment)[];
     const candidates = (code: string) =>
       [
         ...new Map(
           rows
-            .filter((row) => row.roles.code === code)
+            .filter(
+              (row) =>
+                row.roles.code === code &&
+                !hasRoleReplacement(row, rows, today),
+            )
             .map((row) => [row.employees.id, this.mapEmployee(row.employees)]),
         ).values(),
       ].sort((a, b) => a.fullName.localeCompare(b.fullName));

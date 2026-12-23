@@ -12,6 +12,7 @@ import type {
   CoverageDatesDto,
   CoverageInputDto,
   CoverageOptionsQuery,
+  EndAbsenceDto,
   PlanCoverageDto,
   RegisterAbsenceDto,
 } from './coverages.dto';
@@ -109,6 +110,7 @@ const errors = {
   TEAM_INACTIVE: 409,
   TEAM_IS_POOL: 409,
   ABSENCE_NOT_OPEN: 409,
+  ALREADY_STARTED: 409,
   COVERAGE_NOT_OPEN: 409,
   ABSENCE_OVERLAP: 409,
   COVERAGE_OVERLAP: 409,
@@ -393,7 +395,9 @@ export class CoveragesService {
     const { data, error } = await this.supabase
       .getV2Client()
       .from('employee_absences')
-      .select(`${absenceColumns},employee:employees!employee_id(full_name)`)
+      .select(
+        `${absenceColumns},employee:employees!employee_id(full_name),team:teams!team_id(name)`,
+      )
       .eq('absence_type', 'vacation')
       .order('start_date', { ascending: false })
       .order('id');
@@ -401,6 +405,7 @@ export class CoveragesService {
     const today = panamaDate();
     return (data ?? []).map((row) => ({
       ...absenceResponse(row, today),
+      teamName: (row.team as unknown as { name: string } | null)?.name ?? null,
       employeeName:
         (row.employee as unknown as { full_name: string } | null)?.full_name ??
         '',
@@ -440,12 +445,13 @@ export class CoveragesService {
     );
   }
 
-  async endAbsence(id: string, lastDay: string, user: AuthenticatedUser) {
+  async endAbsence(id: string, input: EndAbsenceDto, user: AuthenticatedUser) {
     return absenceResponse(
       await this.write<AbsenceRow>('end_absence', {
         p_absence_id: id,
-        p_last_day: lastDay,
+        p_last_day: input.lastDay,
         p_ended_by: user.supabaseUserId,
+        p_keep_coverages: input.keepCoverages ?? false,
       }),
       panamaDate(),
     );

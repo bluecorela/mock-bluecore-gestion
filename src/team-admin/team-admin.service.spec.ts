@@ -22,6 +22,7 @@ describe('TeamAdminService', () => {
     id: 'persona',
     name: 'Ana',
     role: 'Arquitecto',
+    isMember: false,
     leaderRole: 'Arquitecto',
     onVacation: false,
     covering: false,

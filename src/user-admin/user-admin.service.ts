@@ -572,6 +572,17 @@ export class UserAdminService {
         return this.applied(result, replacementDetail, originDetail);
       }
     } catch (error) {
+      if (operation === 'user_role' && error instanceof BadRequestException) {
+        const response = error.getResponse();
+        if (
+          typeof response === 'object' &&
+          'warning' in response &&
+          typeof response.warning === 'string' &&
+          response.warning
+        ) {
+          return this.applied(result, response.warning);
+        }
+      }
       return {
         ...result,
         detalle: [result.detalle, this.message(error, password)]
