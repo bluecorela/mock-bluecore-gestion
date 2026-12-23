@@ -110,7 +110,7 @@ export function createServer(
     'cargar_historias',
     {
       description: writeDescriptions.cargar_historias,
-      inputSchema: writeSchemas.cargar_historias.shape,
+      inputSchema: writeSchemas.cargar_historias,
     },
     writes.cargar_historias,
   );
@@ -127,7 +127,7 @@ export function createServer(
       'crear_sprint',
       {
         description: writeDescriptions.crear_sprint,
-        inputSchema: writeSchemas.crear_sprint.shape,
+        inputSchema: writeSchemas.crear_sprint,
       },
       writes.crear_sprint,
     );

@@ -151,6 +151,8 @@ export class StoryLoadService {
       this.repository,
       { ...sprint, teamId },
       stories,
+      [],
+      { overwrite: dto.overwrite },
     );
     return {
       plan,
@@ -158,7 +160,11 @@ export class StoryLoadService {
         operation: 'stories_bulk' as const,
         target: sprintId,
         employeeId: user.employeeId,
-        content: { teamId, stories },
+        content: {
+          teamId,
+          stories,
+          ...(dto.overwrite !== undefined && { overwrite: dto.overwrite }),
+        },
         plan,
       },
     };

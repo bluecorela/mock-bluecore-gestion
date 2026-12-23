@@ -10,6 +10,7 @@ import {
 const missing =
   'Primero genera la vista previa (confirmar=false) con estos mismos datos';
 const input = {
+  plataforma: 'ninguna' as const,
   equipo_id: 't',
   sprint_id: '11111111-1111-4111-8111-111111111111',
   historias: [
@@ -55,10 +56,12 @@ function setup(preview = {}) {
     { name: 'x-bluecore-mcp-internal', value: 'secret' },
     fetchFn,
   );
+  const cache = new PreviewCache();
   return {
     fetchFn,
     api,
-    tools: createWriteTools(api, new PreviewCache(), 'a'),
+    cache,
+    tools: createWriteTools(api, cache, 'a'),
   };
 }
 it('rechaza confirmar sin vista previa sin llamar al back', async () => {
@@ -199,6 +202,7 @@ it('confirma cada vista previa de alta con la N y el token que mostró', async (
   const { tools, fetchFn } = setup();
   const data = {
     ...sprintInput,
+    plataforma: 'ninguna' as const,
     historias: [{ nombre: 'Historia', puntos: 3, estado: 'Planificada' }],
   };
   for (const displayNumber of [26, 27]) {
@@ -570,7 +574,6 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
   const person = { id: 'e', name: 'Ana\nDíaz', email: 'ana@bluecore.co' };
   const histories = [
     {
-      origen: 'azure',
       referencia: '13024',
       nombre: 'Validar acceso\nAvisos',
       puntos: 3,
@@ -579,12 +582,11 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
       fecha_fin: '2026-12-21',
     },
     {
-      origen: 'azure',
       referencia: 'HT-13',
       puntos: 5,
       responsable_nombre: 'Ana Díaz',
     },
-    { origen: 'jira', referencia: 'SGB-123' },
+    { referencia: '13025' },
     { responsable_nombre: 'Alex' },
   ] as const;
   const { tools, fetchFn } = setup({
@@ -614,8 +616,8 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
       {
         row: 3,
         code: 'HU-901',
-        externalSource: 'jira',
-        externalKey: 'SGB-123',
+        externalSource: 'azure',
+        externalKey: '13025',
         name: 'Documentar',
         assignee: null,
         changes: {},
@@ -638,15 +640,36 @@ it('muestra la vista previa mixta y mantiene los campos importados en su línea'
       {
         row: 3,
         message:
-          'Ya existe una historia con la referencia SGB-123 (HU-901). Se va a sobrescribir',
+          'Ya existe una historia con la referencia 13025 (HU-901). Se va a sobrescribir',
       },
     ],
   });
-  const result = await tools.cargar_historias({
+  const pending = {
+    creates: [],
+    updates: [],
+    errors: [],
+    pendingOverwrite: [
+      { row: 2, code: 'HU-900', changes: { storyPoints: { from: 3, to: 5 } } },
+    ],
+    confirmationToken: null,
+    expiresAt: null,
+  };
+  fetchFn.mockResolvedValueOnce(Response.json(pending));
+  fetchFn.mockResolvedValueOnce(Response.json(pending));
+  const question = await tools.cargar_historias({
     ...input,
+    plataforma: 'azure',
     historias: [...histories],
   });
-  expect(result.content[0].text).toBe(`Se crearán 1
+  expect(question.content[0].text).toContain('¿Quieres sobrescribirla?');
+  const result = await tools.cargar_historias({
+    ...input,
+    plataforma: 'azure',
+    sobrescribir: true,
+    historias: [...histories],
+  });
+  expect(result.content[0].text).toBe(`Plataforma: azure
+Se crearán 1
 (nueva) · Azure 13024: Validar acceso Avisos
   puntos: 3
   dias_estimados: 2 (calculado)
@@ -656,7 +679,7 @@ Se actualizarán 1
 HU-900 · Azure HT-13: Pruebas
   responsable: Ana Díaz · ana@bluecore.co
   puntos: 3 → 5
-HU-901 · Jira SGB-123: Documentar
+HU-901 · Azure 13025: Documentar
   responsable: Sin responsable
   Sin cambios: la historia ya tiene esos valores
 Errores: 0
@@ -667,7 +690,8 @@ Fila 4: Alex: indica el nombre completo o el correo
 Avisos
 Fila 2: Ya existe una historia con la referencia HT-13 (HU-900). Se va a sobrescribir
 Se espera la confirmación del usuario ("sí") para aplicar esta vista previa.`);
-  expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual({
+  expect(JSON.parse(String(fetchFn.mock.calls[2][1].body))).toEqual({
+    overwrite: true,
     stories: [
       {
         externalSource: 'azure',
@@ -683,7 +707,7 @@ Se espera la confirmación del usuario ("sí") para aplicar esta vista previa.`)
         storyPoints: 5,
         assigneeName: 'Ana Díaz',
       },
-      { externalSource: 'jira', externalKey: 'SGB-123' },
+      { externalSource: 'azure', externalKey: '13025' },
       { assigneeName: 'Alex' },
     ],
   });
@@ -701,6 +725,7 @@ it('crear_sprint rechaza codigo en el esquema y estados desconocidos en la herra
   expect(
     writeSchemas.crear_sprint.safeParse({
       ...sprintInput,
+      plataforma: 'jira' as const,
       equipo_id: id,
       proyecto_id: id,
       historias: [{ ...story, codigo: 'HU-28' }],
@@ -708,6 +733,7 @@ it('crear_sprint rechaza codigo en el esquema y estados desconocidos en la herra
   ).toBe(false);
   const invalid = await tools.crear_sprint({
     ...sprintInput,
+    plataforma: 'jira' as const,
     historias: [{ ...story, estado: 'In Review' }],
   });
   expect(invalid.isError).toBe(true);
@@ -715,11 +741,12 @@ it('crear_sprint rechaza codigo en el esquema y estados desconocidos en la herra
   expect(fetchFn).not.toHaveBeenCalled();
   await tools.crear_sprint({
     ...sprintInput,
+    plataforma: 'jira' as const,
     historias: [
       { ...story, responsable_nombre: 'Ana Díaz', fecha_inicio: '2026-12-16' },
     ],
   });
-  expect(JSON.parse(fetchFn.mock.calls[0][1].body).stories).toEqual([
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1].body)).stories).toEqual([
     {
       name: 'Historia',
       storyPoints: 2,
@@ -734,7 +761,13 @@ it('crear_sprint muestra la HU Done omitida por la API y permite confirmar la ca
   const { tools, fetchFn } = setup({
     sprint: sprintPreview(7),
     creates: [
-      { row: 2, code: null, name: 'Historia nueva', status: 'planned' },
+      {
+        row: 2,
+        code: null,
+        name: 'Historia nueva',
+        status: 'planned',
+        externalKey: 'ABC-10',
+      },
     ],
     skipped: [
       {
@@ -748,18 +781,17 @@ it('crear_sprint muestra la HU Done omitida por la API y permite confirmar la ca
   });
   const data = {
     ...sprintInput,
+    plataforma: 'jira' as const,
     historias: [
       {
         nombre: 'Historia finalizada',
         puntos: 2,
-        origen: 'jira' as const,
         referencia: 'ABC-9',
         estado: 'Done',
       },
       {
         nombre: 'Historia nueva',
         puntos: 3,
-        origen: 'jira' as const,
         referencia: 'ABC-10',
       },
     ],
@@ -773,7 +805,7 @@ it('crear_sprint muestra la HU Done omitida por la API y permite confirmar la ca
   expect(preview).toContain(
     'Fila 1 (HU-9): No se puede actualizar una HU finalizada',
   );
-  expect(JSON.parse(fetchFn.mock.calls[0][1].body).stories).toEqual([
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1].body)).stories).toEqual([
     {
       name: 'Historia finalizada',
       storyPoints: 2,
@@ -814,7 +846,7 @@ it('actualizar_historia conserva los datos del responsable y muestra avisos de f
   expect(result.content[0].text).toContain(
     'Avisos\nFila 1: Se conserva el responsable actual\nFila 1: Se recibió una sola fecha',
   );
-  expect(JSON.parse(fetchFn.mock.calls[0][1].body)).toEqual({
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1].body))).toEqual({
     externalSource: 'jira',
     externalKey: 'SGB-123',
     status: 'planned',
@@ -861,4 +893,323 @@ it('pide una nueva vista previa si el responsable cambió de equipo al confirmar
     (await tools.cargar_historias({ ...input, confirmar: true })).content[0]
       .text,
   ).toBe(missing);
+});
+
+it('pide la plataforma en ambos esquemas cuando hay historias y rechaza origen por HU', () => {
+  const id = input.sprint_id;
+  const historias = [{ nombre: 'Historia', puntos: 1 }];
+
+  const args = {
+    cargar_historias: { equipo_id: id, sprint_id: id, historias },
+    crear_sprint: { ...sprintInput, equipo_id: id, proyecto_id: id, historias },
+  };
+  for (const name of Object.keys(args) as (keyof typeof args)[]) {
+    const schema = writeSchemas[name];
+    expect(schema.safeParse(args[name]).error?.issues).toContainEqual(
+      expect.objectContaining({
+        path: ['plataforma'],
+        message: expect.stringContaining('Pregunta al usuario la plataforma'),
+      }),
+    );
+    expect(
+      schema.safeParse({
+        ...args[name],
+        plataforma: 'jira',
+        historias: [{ ...historias[0], origen: 'jira' }],
+      }).error?.issues,
+    ).toContainEqual(
+      expect.objectContaining({ path: ['historias', 0], keys: ['origen'] }),
+    );
+  }
+});
+
+it('rechaza referencias con plataforma ninguna en ambas herramientas', async () => {
+  const { tools, fetchFn } = setup();
+  const historias = [{ nombre: 'Historia', puntos: 1, referencia: 'ABC-7' }];
+  for (const result of [
+    await tools.cargar_historias({ ...input, historias }),
+    await tools.crear_sprint({
+      ...sprintInput,
+      plataforma: 'ninguna',
+      historias,
+    }),
+  ]) {
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(
+      'Fila 1: no se admite referencia con plataforma ninguna',
+    );
+  }
+  expect(fetchFn).not.toHaveBeenCalled();
+});
+
+it('avisa en una línea qué HU nuevas sin referencia se duplicarían', async () => {
+  const { tools, fetchFn } = setup({
+    creates: [{ row: 1 }, { row: 2, externalKey: 'ABC-2' }, { row: 3 }],
+    updates: [{ row: 4, changes: {} }],
+  });
+  const result = await tools.cargar_historias({
+    ...input,
+    plataforma: 'jira',
+    historias: [
+      { nombre: 'Primera', puntos: 1 },
+      { nombre: 'Segunda', puntos: 1, referencia: 'ABC-2' },
+      { nombre: 'Tercera', puntos: 1 },
+      { codigo: 'HU-4' },
+    ],
+  });
+  const lines = result.content[0].text.split('\n');
+  expect(lines[0]).toBe('Plataforma: jira');
+  expect(lines.filter((line) => line.includes('duplicaría'))).toEqual([
+    'HU nuevas sin referencia (filas 1, 3): repetir la carga las duplicaría.',
+  ]);
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1].body)).stories).toEqual([
+    { name: 'Primera', storyPoints: 1 },
+    {
+      name: 'Segunda',
+      storyPoints: 1,
+      externalSource: 'jira',
+      externalKey: 'ABC-2',
+    },
+    { name: 'Tercera', storyPoints: 1 },
+    { code: 'HU-4' },
+  ]);
+});
+
+it('muestra la pregunta y los cambios pendientes sin permitir confirmar', async () => {
+  const { tools, fetchFn } = setup({
+    pendingOverwrite: [
+      { row: 2, code: 'HU-7', changes: { storyPoints: { from: 3, to: 5 } } },
+    ],
+    confirmationToken: null,
+    expiresAt: null,
+  });
+  const {
+    content: [{ text }],
+  } = await tools.cargar_historias(input);
+  expect(text).toContain(
+    'Esta información ya existe en la plataforma. ¿Quieres sobrescribirla?\nFila 2: HU-7\n  puntos: 3 → 5',
+  );
+  expect(text).toContain(
+    'sobrescribir=true o false según la respuesta del usuario',
+  );
+  expect(text).not.toContain('Se va a sobrescribir');
+  expect(
+    (await tools.cargar_historias({ ...input, confirmar: true })).content[0]
+      .text,
+  ).toBe(missing);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it.each([{ sobrescribir: false }, { plataforma: 'jira' as const }])(
+  'rechaza confirmar si cambia %j y conserva la vista previa original',
+  async (changed) => {
+    const { tools, fetchFn } = setup();
+    const data = { ...input, sobrescribir: true };
+    const pending = {
+      errors: [],
+      creates: [],
+      updates: [],
+      pendingOverwrite: [
+        { row: 1, code: 'HU-7', changes: { storyPoints: { from: 1, to: 3 } } },
+      ],
+      confirmationToken: null,
+      expiresAt: null,
+    };
+    fetchFn.mockResolvedValueOnce(Response.json(pending));
+    fetchFn.mockResolvedValueOnce(Response.json(pending));
+    expect((await tools.cargar_historias(input)).content[0].text).toContain(
+      '¿Quieres sobrescribirla?',
+    );
+    expect((await tools.cargar_historias(data)).content[0].text).toContain(
+      'Se espera la confirmación',
+    );
+    expect(
+      (await tools.cargar_historias({ ...data, ...changed, confirmar: true }))
+        .content[0].text,
+    ).toBe(missing);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(
+      (await tools.cargar_historias({ ...data, confirmar: true })).isError,
+    ).toBeUndefined();
+    expect(JSON.parse(String(fetchFn.mock.calls[3][1].body))).toMatchObject({
+      overwrite: true,
+      confirmationToken: 'token',
+    });
+  },
+);
+
+it('rechaza confirmar con overwrite true una vista previa sin overwrite', async () => {
+  const { tools, fetchFn } = setup();
+  await tools.cargar_historias(input);
+  expect(
+    (
+      await tools.cargar_historias({
+        ...input,
+        sobrescribir: true,
+        confirmar: true,
+      })
+    ).content[0].text,
+  ).toBe(missing);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('exige mostrar la pregunta antes de sobrescribir y permite reutilizarla con filas reordenadas', async () => {
+  const { tools, fetchFn, api, cache } = setup();
+  const team = 'AAAAAAAA-AAAA-4AAA-AAAA-AAAAAAAAAAAA';
+  const data = { ...input, equipo_id: team, sobrescribir: true };
+  const rows = [
+    {
+      row: 1,
+      code: 'HU-7',
+      storyId: 'old',
+      changes: { storyPoints: { from: 3, to: 5 } },
+    },
+    {
+      row: 2,
+      code: 'HU-8',
+      storyId: 'old2',
+      changes: { name: { from: 'A', to: 'B' } },
+    },
+  ];
+  const pending = (pendingOverwrite = rows) =>
+    Response.json({
+      errors: [],
+      creates: [],
+      updates: [],
+      pendingOverwrite,
+      confirmationToken: null,
+      expiresAt: null,
+    });
+  fetchFn.mockResolvedValueOnce(pending());
+  expect((await tools.cargar_historias(data)).content[0].text).toContain(
+    '¿Quieres sobrescribirla?',
+  );
+  expect(
+    (await tools.cargar_historias({ ...data, confirmar: true })).content[0]
+      .text,
+  ).toBe(missing);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+  expect(fetchFn.mock.calls[0][0]).toContain(
+    '/teams/' + team.toLowerCase() + '/',
+  );
+  expect(JSON.parse(String(fetchFn.mock.calls[0][1].body))).not.toHaveProperty(
+    'overwrite',
+  );
+  for (let i = 0; i < 2; i++) {
+    fetchFn.mockResolvedValueOnce(
+      pending([
+        { ...rows[1], row: 1 },
+        { ...rows[0], row: 2 },
+      ]),
+    );
+    expect(
+      (await tools.cargar_historias({ ...data, equipo_id: team.toLowerCase() }))
+        .content[0].text,
+    ).toContain('Se espera la confirmación');
+  }
+  expect(fetchFn).toHaveBeenCalledTimes(5);
+  expect(
+    (await tools.cargar_historias({ ...data, confirmar: true })).isError,
+  ).toBeUndefined();
+  const other = createWriteTools(api, cache, 'b');
+  fetchFn.mockResolvedValueOnce(pending());
+  expect((await other.cargar_historias(data)).content[0].text).toContain(
+    '¿Quieres sobrescribirla?',
+  );
+  fetchFn.mockResolvedValueOnce(pending());
+  expect(
+    (
+      await tools.cargar_historias({
+        ...data,
+        sprint_id: '22222222-2222-4222-8222-222222222222',
+      })
+    ).content[0].text,
+  ).toContain('¿Quieres sobrescribirla?');
+  fetchFn.mockResolvedValueOnce(
+    pending([
+      { ...rows[0], changes: { storyPoints: { from: 3, to: 8 } } },
+      rows[1],
+    ]),
+  );
+  expect((await tools.cargar_historias(data)).content[0].text).toContain(
+    '¿Quieres sobrescribirla?',
+  );
+  expect(fetchFn).toHaveBeenCalledTimes(9);
+});
+
+it('detiene la primera vista previa con errores al solicitar overwrite', async () => {
+  const { tools, fetchFn } = setup({
+    errors: [{ row: 1, message: 'Error de identidad' }],
+  });
+  expect(
+    (await tools.cargar_historias({ ...input, sobrescribir: true })).content[0]
+      .text,
+  ).toContain('Error de identidad');
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('informa cuando no quedan historias para cargar', async () => {
+  const { tools, fetchFn } = setup({
+    creates: [],
+    updates: [],
+    confirmationToken: null,
+    expiresAt: null,
+  });
+  expect(
+    (await tools.cargar_historias({ ...input, sobrescribir: false })).content[0]
+      .text,
+  ).toContain('No hay historias para cargar.');
+  expect(
+    (
+      await tools.cargar_historias({
+        ...input,
+        sobrescribir: false,
+        confirmar: true,
+      })
+    ).content[0].text,
+  ).toBe(missing);
+  expect(fetchFn).toHaveBeenCalledTimes(1);
+});
+
+it('ignora campos adicionales de nivel superior en ambos esquemas', () => {
+  const id = input.sprint_id;
+  expect(
+    writeSchemas.cargar_historias.parse({
+      ...input,
+      equipo_id: id,
+      extra: true,
+    }),
+  ).not.toHaveProperty('extra');
+  expect(
+    writeSchemas.crear_sprint.parse({
+      ...sprintInput,
+      equipo_id: id,
+      proyecto_id: id,
+      extra: true,
+    }),
+  ).not.toHaveProperty('extra');
+});
+
+it('vuelve a mostrar la pregunta de sobrescritura después de diez minutos', async () => {
+  jest.useFakeTimers();
+  try {
+    const { tools, fetchFn } = setup({
+      pendingOverwrite: [
+        { row: 1, code: 'HU-7', changes: { storyPoints: { from: 1, to: 3 } } },
+      ],
+      confirmationToken: null,
+      expiresAt: null,
+    });
+    expect((await tools.cargar_historias(input)).content[0].text).toContain(
+      '¿Quieres sobrescribirla?',
+    );
+    jest.advanceTimersByTime(600000);
+    expect(
+      (await tools.cargar_historias({ ...input, sobrescribir: true }))
+        .content[0].text,
+    ).toContain('¿Quieres sobrescribirla?');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
+  }
 });

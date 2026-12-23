@@ -12,6 +12,7 @@ import { ESTADOS_INVERSOS } from '../labels';
 import { prepareStoryImport } from './story-import';
 import { STORY_IMPORT_INSTRUCTIONS } from '../guides/importar-historias';
 import { resolveSprintId, sprintReference } from './sprint-reference';
+import { canonicalJson } from '../canonical-json';
 import { PreviewCache, previewKey } from '../preview-cache';
 
 export const CONFIRMATION_INSTRUCTIONS =
@@ -20,12 +21,11 @@ const fields = {
   nombre: z.string(),
   descripcion: z
     .string()
-    .max(5000, 'La descripción no puede superar los 5000 caracteres')
+    .max(50000, 'La descripción no puede superar los 50000 caracteres')
     .optional(),
   puntos: z.number().min(0),
   dias_estimados: z.number().min(0).optional(),
   responsable: z.email().optional(),
-  origen: z.enum(['jira', 'azure']).optional(),
   referencia: z.string().optional(),
   responsable_nombre: z.string().max(180).optional(),
   sin_responsable: z.literal(true).optional(),
@@ -33,9 +33,9 @@ const fields = {
   fecha_fin: z.string().optional(),
   estado: z.string().optional(),
 };
-const stories = z
+const batchStories = z
   .array(
-    z.object({
+    z.strictObject({
       codigo: z.string().optional(),
       ...fields,
       nombre: fields.nombre.optional(),
@@ -45,41 +45,56 @@ const stories = z
   .min(1)
   .max(200);
 const confirmar = z.boolean().default(false);
+const missingPlatform =
+  'Pregunta al usuario la plataforma del lote: jira, azure o ninguna';
+const plataforma = z.enum(['jira', 'azure', 'ninguna'], {
+  error: missingPlatform,
+});
+
 export const writeSchemas = {
   cargar_historias: z.object({
     equipo_id: z.guid(),
     sprint_id: sprintReference,
-    historias: stories,
+    historias: batchStories,
+    plataforma,
+    sobrescribir: z.boolean().optional(),
     confirmar,
   }),
-  crear_sprint: z.object({
-    equipo_id: z.guid(),
-    proyecto_id: z.guid(),
-    numero: z
-      .union([
-        z.number().int().min(1).max(MAX_SPRINT_DISPLAY_NUMBER),
-        z
-          .string()
-          .trim()
-          .regex(/^[0-9]+$/)
-          .refine((value) => {
-            const number = Number(value);
-            return number >= 1 && number <= MAX_SPRINT_DISPLAY_NUMBER;
-          }),
-      ])
-      .optional(),
-    fecha_inicio: z.iso.date(),
-    fecha_fin: z.iso.date(),
-    objetivo: z.string().optional(),
-    historias: z.array(z.strictObject(fields)).min(1).max(200).optional(),
-    preview_id: z
-      .uuid()
-      .optional()
-      .describe('Identificador de la vista previa, obligatorio al confirmar'),
-    confirmar,
-  }),
+  crear_sprint: z
+    .object({
+      equipo_id: z.guid(),
+      proyecto_id: z.guid(),
+      numero: z
+        .union([
+          z.number().int().min(1).max(MAX_SPRINT_DISPLAY_NUMBER),
+          z
+            .string()
+            .trim()
+            .regex(/^[0-9]+$/)
+            .refine((value) => {
+              const number = Number(value);
+              return number >= 1 && number <= MAX_SPRINT_DISPLAY_NUMBER;
+            }),
+        ])
+        .optional(),
+      fecha_inicio: z.iso.date(),
+      fecha_fin: z.iso.date(),
+      objetivo: z.string().optional(),
+      historias: z.array(z.strictObject(fields)).min(1).max(200).optional(),
+      plataforma: plataforma.optional(),
+      preview_id: z
+        .uuid()
+        .optional()
+        .describe('Identificador de la vista previa, obligatorio al confirmar'),
+      confirmar,
+    })
+    .refine((data) => !data.historias || data.plataforma !== undefined, {
+      path: ['plataforma'],
+      message: missingPlatform,
+    }),
   actualizar_historia: z.object({
     codigo: z.string().trim().min(1),
+    origen: z.enum(['jira', 'azure']).optional(),
     ...fields,
     nombre: fields.nombre.optional(),
     puntos: fields.puntos.optional(),
@@ -91,17 +106,17 @@ export const writeDescriptions = {
     CONFIRMATION_INSTRUCTIONS +
     ' ' +
     STORY_IMPORT_INSTRUCTIONS +
-    ' Carga historias en un sprint existente por UUID, Sprint-N o N.',
+    ' Carga en un sprint por UUID, Sprint-N o N. Si hay cambios, pregunta si desea sobrescribir y repite la vista previa con sobrescribir=true o false según su respuesta. Nunca decidas por el usuario.',
   crear_sprint:
     CONFIRMATION_INSTRUCTIONS +
     ' ' +
     STORY_IMPORT_INSTRUCTIONS +
-    ' Crea un sprint con número e historias opcionales. Al confirmar, envía el preview_id de la vista previa mostrada. Si el sprint ya existe, no lo crees: usa listar_sprints y cargar_historias.',
+    ' Crea un sprint con número e historias opcionales. Solo admite HU Planificadas: omite estado si está en curso en el origen. Confirma con el preview_id mostrado. Si el sprint ya existe, no lo crees: usa listar_sprints y cargar_historias.',
   actualizar_historia:
     CONFIRMATION_INSTRUCTIONS +
     ' ' +
     STORY_IMPORT_INSTRUCTIONS +
-    ' Actualiza una historia por su código.',
+    ' Actualiza una historia por código. Para añadir una referencia externa, envía origen y referencia.',
 };
 
 type Changes = Record<string, { from: unknown; to: unknown }>;
@@ -112,6 +127,7 @@ interface Preview extends Partial<
     StoryLoadPreview,
     | 'creates'
     | 'updates'
+    | 'pendingOverwrite'
     | 'blocked'
     | 'skipped'
     | 'assigneeConfirmations'
@@ -203,8 +219,13 @@ function rowMessage(row: {
   );
 }
 
-function summary(p: Preview, imported: ImportResult): string {
+function summary(
+  p: Preview,
+  imported: ImportResult,
+  platform?: Platform,
+): string {
   const lines: string[] = [];
+  if (platform) lines.push('Plataforma: ' + platform);
   if (p.sprint) {
     const s = p.sprint;
     lines.push(
@@ -269,6 +290,17 @@ function summary(p: Preview, imported: ImportResult): string {
       );
     else lines.push('  Sin cambios: la historia ya tiene esos valores');
   }
+  if (p.pendingOverwrite?.length) {
+    lines.push(
+      'Esta información ya existe en la plataforma. ¿Quieres sobrescribirla?',
+    );
+    for (const row of p.pendingOverwrite) {
+      lines.push(`Fila ${row.row}: ${storyLabel(row)}`);
+      lines.push(
+        changesText(row.changes!, imported.calculatedRows.has(row.row)),
+      );
+    }
+  }
   if (!p.update && hasChanges)
     lines.push(changesText(p.changes!, imported.calculatedRows.has(1)));
   lines.push('Errores: ' + p.errors.length);
@@ -307,7 +339,16 @@ function summary(p: Preview, imported: ImportResult): string {
     ),
     ...imported.warnings,
   ];
-  if (warnings.length) lines.push('Avisos', ...warnings.map(rowMessage));
+  const withoutReference = platform
+    ? (p.creates ?? []).filter((row) => !row.externalKey).map(({ row }) => row)
+    : [];
+  if (warnings.length || withoutReference.length) {
+    lines.push('Avisos', ...warnings.map(rowMessage));
+    if (withoutReference.length)
+      lines.push(
+        `HU nuevas sin referencia (filas ${withoutReference.join(', ')}): repetir la carga las duplicaría.`,
+      );
+  }
   return lines.join('\n');
 }
 
@@ -341,6 +382,24 @@ function assertValidImport(imported: ImportResult) {
   if (imported.errors.length) throw new Error(imported.errors.join('\n'));
 }
 
+type Platform = z.infer<typeof plataforma>;
+
+function prepareBatchImport(
+  stories: z.input<typeof batchStories>,
+  platform?: Platform,
+) {
+  if (stories.length && !platform) throw new Error(missingPlatform);
+  const rows = stories.map((story, index) => {
+    if (story.referencia === undefined) return story;
+    if (platform === 'ninguna')
+      throw new Error(
+        `Fila ${index + 1}: no se admite referencia con plataforma ninguna`,
+      );
+    return { ...story, origen: platform };
+  });
+  return prepareStoryImport(rows);
+}
+
 export function createWriteTools(
   api: InternalApi,
   cache: PreviewCache,
@@ -358,6 +417,7 @@ export function createWriteTools(
     unsigned,
     previewId,
     imported,
+    platform,
   }: {
     operation: string;
     target: string;
@@ -369,6 +429,7 @@ export function createWriteTools(
     unsigned: boolean;
     previewId?: string;
     imported: ImportResult;
+    platform?: Platform;
   }): Promise<WriteResult> {
     try {
       const createsSprint = operation === 'crear_sprint';
@@ -412,12 +473,46 @@ export function createWriteTools(
         };
       }
       if (!id) cache.take(key);
-      const preview = await api.post<Preview>(path + '/preview', body);
+      const isBulk = operation === 'cargar_historias';
+      const checkOverwrite = isBulk && body.overwrite === true;
+      let preview = await api.post<Preview>(
+        path + '/preview',
+        checkOverwrite ? { ...body, overwrite: undefined } : body,
+      );
+      const questionKey = () =>
+        previewKey(
+          userId,
+          'cargar_historias_overwrite_question',
+          target,
+          (preview.pendingOverwrite ?? [])
+            .map(({ code, storyId, changes }) =>
+              canonicalJson({ code, storyId, changes }),
+            )
+            .sort(),
+        );
+      if (
+        checkOverwrite &&
+        !preview.errors.length &&
+        (!preview.pendingOverwrite?.length || cache.has(questionKey()))
+      ) {
+        preview = await api.post<Preview>(path + '/preview', body);
+      }
       const displayNumber = preview.sprint?.displayNumber;
       let ending =
         'No se guardó confirmación: la vista previa no incluye un token válido.';
       if (preview.errors.length)
         ending = 'No se guardó confirmación porque hay errores.';
+      else if (preview.pendingOverwrite?.length) {
+        if (isBulk)
+          cache.remember(
+            questionKey(),
+            '',
+            new Date(Date.now() + 600000).toISOString(),
+          );
+        ending =
+          'Repite la vista previa (confirmar=false) con sobrescribir=true o false según la respuesta del usuario.';
+      } else if (isBulk && !preview.creates?.length && !preview.updates?.length)
+        ending = 'No hay historias para cargar.';
       else if (createsSprint && displayNumber === undefined)
         ending =
           'No se guardó confirmación porque la vista previa no incluye el número de sprint.';
@@ -438,7 +533,7 @@ export function createWriteTools(
         content: [
           {
             type: 'text' as const,
-            text: summary(preview, imported) + '\n' + ending,
+            text: summary(preview, imported, platform) + '\n' + ending,
           },
         ],
       };
@@ -451,18 +546,24 @@ export function createWriteTools(
       equipo_id,
       sprint_id,
       historias,
+      plataforma,
+      sobrescribir,
       confirmar = false,
     }: z.input<typeof writeSchemas.cargar_historias>) => {
       try {
+        equipo_id = equipo_id.toLowerCase();
         assertMcpTeamAccess(ledTeams, equipo_id);
-        const imported = prepareStoryImport(historias);
+        const imported = prepareBatchImport(historias, plataforma);
         assertValidImport(imported);
-        const sprintId = await resolveSprintId(api, equipo_id, sprint_id);
+        const sprintId = (
+          await resolveSprintId(api, equipo_id, sprint_id)
+        ).toLowerCase();
         return execute({
           operation: 'cargar_historias',
           target: equipo_id + '/' + sprintId,
-          content: { historias },
-          body: { stories: imported.stories },
+          content: { historias, plataforma, sobrescribir },
+          body: { stories: imported.stories, overwrite: sobrescribir },
+          platform: plataforma,
           imported,
           path: `/v2/teams/${encodeURIComponent(equipo_id)}/sprints/${encodeURIComponent(sprintId)}/stories/bulk`,
           confirmar,
@@ -482,13 +583,17 @@ export function createWriteTools(
     }: z.input<typeof writeSchemas.crear_sprint>) => {
       try {
         assertMcpTeamAccess(ledTeams, equipo_id, 'ARCHITECT');
-        const imported = prepareStoryImport(data.historias ?? []);
+        const imported = prepareBatchImport(
+          data.historias ?? [],
+          data.plataforma,
+        );
         assertValidImport(imported);
         const displayNumber = numero === undefined ? undefined : Number(numero);
         return execute({
           operation: 'crear_sprint',
           target: equipo_id,
           content: { ...data, numero: displayNumber },
+          platform: data.plataforma,
           body: {
             projectId: data.proyecto_id,
             ...(displayNumber !== undefined && { displayNumber }),

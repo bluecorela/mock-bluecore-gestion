@@ -474,6 +474,7 @@ describe('Ámbito de equipos en el SDK MCP', () => {
     fecha_fin: '2026-12-15',
   };
   const loadInput = {
+    plataforma: 'ninguna',
     equipo_id: team.id,
     sprint_id: sprintId,
     historias: [{ nombre: 'Una HU', puntos: 1 }],
@@ -511,6 +512,45 @@ describe('Ámbito de equipos en el SDK MCP', () => {
     });
     return { api, get, post, cache: new PreviewCache() };
   }
+
+  it('valida la plataforma y rechaza origen por HU en el transporte MCP', async () => {
+    const { api, post, cache } = setup();
+    await withClient(api, cache, [team], async (client) => {
+      const { plataforma, ...load } = loadInput;
+      for (const [name, args] of [
+        ['cargar_historias', load],
+        [
+          'crear_sprint',
+          { ...sprintInput, equipo_id: team.id, historias: load.historias },
+        ],
+      ] as const) {
+        const missing = await client.callTool({ name, arguments: args });
+        expect(missing).toMatchObject({
+          isError: true,
+          content: [
+            {
+              text: expect.stringContaining(
+                'Pregunta al usuario la plataforma',
+              ),
+            },
+          ],
+        });
+        const legacy = await client.callTool({
+          name,
+          arguments: {
+            ...args,
+            plataforma,
+            historias: [{ ...load.historias[0], origen: 'jira' }],
+          },
+        });
+        expect(legacy).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringContaining('origen') }],
+        });
+      }
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
 
   it('rechaza todos los equipo_id ajenos sin llamar a la API y lista solo Beta', async () => {
     const { api, get, post, cache } = setup();

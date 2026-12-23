@@ -424,4 +424,22 @@ describe('StoryUpdateService', () => {
         ]);
     },
   );
+  it.each([{ name: 'a'.repeat(181) }, { description: 'a'.repeat(5001) }])(
+    'omite textos largos al actualizar por código',
+    async (input) => {
+      const valid = await service.previewByCode('HU-7', user, {
+        storyPoints: 5,
+      });
+      const preview = await service.previewByCode('HU-7', user, input);
+      expect(preview.skipped).toMatchObject([{ row: 1, reason: 'too_long' }]);
+      expect(preview.confirmationToken).toBeNull();
+      await expect(
+        service.applyByCode('HU-7', user, {
+          ...input,
+          confirmationToken: valid.confirmationToken!,
+        }),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(repo.updateStoryById).not.toHaveBeenCalled();
+    },
+  );
 });

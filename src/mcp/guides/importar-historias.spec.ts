@@ -8,13 +8,13 @@ it('carga las HU antes de iniciar el sprint y luego actualiza sus estados por re
   const [initialLoad, start, reload, , rules] = section.split('\n');
 
   expect(initialLoad).toMatch(
-    /^1\. .*crear_sprint.*origen y referencia.*planificado sin HU.*cargar_historias.*omite estado.*vista previa.*Planificadas/,
+    /^1\. .*crear_sprint.*plataforma y referencia.*planificado sin HU.*cargar_historias.*omite estado.*vista previa.*Planificadas/,
   );
   expect(start).toMatch(
     /^2\. Pide al usuario que inicie el sprint en el portal/,
   );
   expect(reload).toMatch(
-    /^3\. Una vez iniciado.*mismo archivo.*cargar_historias.*estados reales traducidos.*referencia actualiza.*evita duplicados/,
+    /^3\. Una vez iniciado.*mismo archivo.*cargar_historias.*estados reales traducidos.*referencia identifica.*evita duplicados.*sobrescribir=true solo si el usuario acepta/,
   );
   expect(rules).toBe(
     'Un sprint planificado solo admite HU Planificadas y un sprint completado no admite cargas.',

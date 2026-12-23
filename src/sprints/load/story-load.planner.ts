@@ -75,12 +75,13 @@ export interface BlockedRow extends RowError {
 }
 
 export interface SkippedRow extends RowError {
-  reason: 'finalized' | 'other_sprint';
+  reason: 'finalized' | 'other_sprint' | 'too_long' | 'kept';
 }
 
 export interface StoryLoadPlan {
   creates: PlannedRow[];
   updates: PlannedRow[];
+  pendingOverwrite: PlannedRow[];
   errors: RowError[];
   blocked: BlockedRow[];
   skipped: SkippedRow[];
@@ -90,10 +91,11 @@ export interface StoryLoadPlan {
 }
 export type StoryLoadPreview = Omit<
   StoryLoadPlan,
-  'creates' | 'updates' | 'needsDirectory'
+  'creates' | 'updates' | 'pendingOverwrite' | 'needsDirectory'
 > & {
   creates: Omit<PlannedRow, 'dbRow'>[];
   updates: Omit<PlannedRow, 'dbRow'>[];
+  pendingOverwrite: Omit<PlannedRow, 'dbRow'>[];
   confirmationToken: string | null;
   expiresAt: string | null;
 };
@@ -135,11 +137,13 @@ const fields = {
 export function planStoryLoad(
   input: StoryLoadItemDto[],
   ctx: StoryLoadContext,
+  { overwrite }: { overwrite?: boolean } = { overwrite: true },
 ): StoryLoadPlan {
   const rows = normalizeStoryRows(input);
   const plan: StoryLoadPlan = {
     creates: [],
     updates: [],
+    pendingOverwrite: [],
     errors: [],
     blocked: [],
     skipped: [],
@@ -275,6 +279,40 @@ export function planStoryLoad(
       error(`La HU ${existing.code} ya tiene otra referencia externa`);
     if (plan.errors.at(-1)?.row === number) return;
 
+    if (existing && overwrite === false) {
+      if (existing.sprint.id !== ctx.sprint.id) {
+        plan.skipped.push({
+          ...details,
+          reason: 'other_sprint',
+          message: `${existing.code} pertenece al ${location.name}`,
+        });
+      } else {
+        plan.skipped.push({
+          ...details,
+          reason: 'kept',
+          message: 'Se conservará la HU existente sin cambios',
+        });
+      }
+      return;
+    }
+
+    const nameLength = [...(row.name ?? '')].length;
+    const descriptionLength = [...(row.description ?? '')].length;
+    const lengthProblems = [
+      nameLength > 180 &&
+        `El nombre tiene ${nameLength} caracteres y el máximo es 180. Acórtalo y vuelve a cargarla`,
+      descriptionLength > 5000 &&
+        `La descripción tiene ${descriptionLength} caracteres y el máximo es 5000. Acórtala y vuelve a cargarla`,
+    ].filter(Boolean);
+    if (lengthProblems.length) {
+      plan.skipped.push({
+        ...details,
+        reason: 'too_long',
+        message: lengthProblems.join('. '),
+      });
+      return;
+    }
+
     if (existing && ['completed', 'cancelled'].includes(existing.status)) {
       plan.skipped.push({
         ...details,
@@ -335,6 +373,35 @@ export function planStoryLoad(
       });
       return;
     }
+    const dbRow: Record<string, unknown> = {
+      expected_id: existing?.id ?? null,
+    };
+    if (row.code) dbRow.code = row.code;
+    const changes: Changes = {};
+    for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
+      if (row[key] === undefined) continue;
+      dbRow[fields[key]] = row[key];
+      const normalizeText = (value: unknown) =>
+        typeof value === 'string' ? value.trim().replace(/\r\n/g, '\n') : value;
+      const same =
+        key === 'name' || key === 'description'
+          ? normalizeText(before?.[key]) === normalizeText(row[key])
+          : before?.[key] === row[key];
+      if (before && !same) changes[key] = { from: before[key], to: row[key] };
+    }
+    if (assignee.assigned) {
+      details.assignee = assignee.assigned;
+      dbRow.assigned_employee_id = assignee.assigned.id;
+      if (before && before.assignee?.id !== assignee.assigned.id) {
+        changes.assigneeEmail = {
+          from: before.assignee
+            ? (before.assignee.email ?? 'Fuera del equipo')
+            : null,
+          to: assignee.assigned.email,
+        };
+      }
+    }
+    const changed = Object.keys(changes).length > 0;
     if (person?.onVacation?.kind === 'completo')
       plan.warnings.push({
         row: number,
@@ -352,36 +419,30 @@ export function planStoryLoad(
         row: number,
         ...assignee.confirmation,
       });
-    const dbRow: Record<string, unknown> = {
-      expected_id: existing?.id ?? null,
-    };
-    if (row.code) dbRow.code = row.code;
-    const changes: Changes = {};
-    for (const key of Object.keys(fields) as (keyof typeof fields)[]) {
-      if (row[key] === undefined) continue;
-      dbRow[fields[key]] = row[key];
-      if (before && before[key] !== row[key])
-        changes[key] = { from: before[key], to: row[key] };
-    }
-    if (assignee.assigned) {
-      details.assignee = assignee.assigned;
-      dbRow.assigned_employee_id = assignee.assigned.id;
-      if (before && before.assignee?.id !== assignee.assigned.id) {
-        changes.assigneeEmail = {
-          from: before.assignee
-            ? (before.assignee.email ?? 'Fuera del equipo')
-            : null,
-          to: assignee.assigned.email,
-        };
-      }
+    if (
+      changes.status?.to === 'planned' &&
+      (changes.status.from === 'in_progress' ||
+        changes.status.from === 'blocked')
+    ) {
+      const currentStatus =
+        changes.status.from === 'blocked' ? 'Bloqueada' : 'En progreso';
+      plan.warnings.push({
+        row: number,
+        message: `Retroceso de estado: ${currentStatus} → Planificada`,
+      });
     }
     if (existing) {
-      if (row.externalKey)
+      const update = { ...details, dbRow, changes };
+      if (changed && overwrite === undefined) {
+        plan.pendingOverwrite.push(update);
+        return;
+      }
+      if (changed && row.externalKey)
         plan.warnings.push({
           row: number,
           message: `Ya existe una historia con la referencia ${row.externalKey} (${existing.code}). Se va a sobrescribir`,
         });
-      plan.updates.push({ ...details, dbRow, changes });
+      plan.updates.push(update);
     } else {
       plan.creates.push({ ...details, dbRow });
     }
@@ -431,7 +492,9 @@ export function plannedRows(plan: StoryLoadPlan) {
 
 export function canConfirmStoryLoad(plan: StoryLoadPlan): boolean {
   return (
-    plan.errors.length === 0 && plan.creates.length + plan.updates.length > 0
+    plan.errors.length === 0 &&
+    plan.pendingOverwrite.length === 0 &&
+    plan.creates.length + plan.updates.length > 0
   );
 }
 
@@ -448,6 +511,7 @@ export function publicStoryLoadPlan(plan: StoryLoadPlan) {
   return {
     creates: plan.creates.map(publicStory),
     updates: plan.updates.map(publicStory),
+    pendingOverwrite: plan.pendingOverwrite.map(publicStory),
     errors,
     blocked,
     skipped,

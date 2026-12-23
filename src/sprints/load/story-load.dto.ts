@@ -4,6 +4,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   Equals,
   IsEmail,
   IsIn,
@@ -68,7 +69,7 @@ export class StoryLoadItemDto {
   @ValidateIf(requireNewStoryField)
   @IsString()
   @IsNotEmpty()
-  @MaxLength(180)
+  @MaxLength(2000)
   name?: string;
 
   @Transform(({ value }: { value: unknown }) =>
@@ -76,7 +77,7 @@ export class StoryLoadItemDto {
   )
   @IsOptional()
   @IsString()
-  @MaxLength(5000)
+  @MaxLength(50000)
   description?: string;
 
   @ValidateIf(requireNewStoryField)
@@ -110,6 +111,10 @@ export class StoryLoadDto {
   @ValidateNested({ each: true })
   @Type(() => StoryLoadItemDto)
   stories: StoryLoadItemDto[];
+
+  @ValidateIf((_, value) => value !== undefined)
+  @IsBoolean()
+  overwrite?: boolean;
 
   @IsOptional()
   @IsString()

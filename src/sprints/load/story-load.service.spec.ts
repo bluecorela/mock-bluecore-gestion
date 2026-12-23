@@ -488,6 +488,7 @@ describe('StoryLoadService', () => {
       { id: 'new', email: 'new@b.com' },
     ]);
     const valid = await service.preview('t', 's', user, {
+      overwrite: true,
       stories: [
         { ...dto.stories[0], code: 'HU-7', assigneeEmail: ' NEW@B.COM ' },
       ],
@@ -667,6 +668,7 @@ describe('StoryLoadService', () => {
       },
     ]);
     const preview = await service.preview('t', 's', user, {
+      overwrite: true,
       stories: [{ ...dto.stories[0], code: 'HU-7', assigneeEmail: 'sm@b.com' }],
     });
     expect(preview.errors).toEqual([]);
@@ -930,6 +932,7 @@ describe('StoryLoadService', () => {
       },
     ]);
     const preview = await service.preview('t', 's', user, {
+      overwrite: true,
       stories: ['HU-7', 'HU-8'].map((code) => ({
         ...dto.stories[0],
         code,
@@ -955,5 +958,222 @@ describe('StoryLoadService', () => {
         message: expect.stringContaining('Elige otro responsable'),
       }),
     ]);
+  });
+  const mixedOverwrite = {
+    stories: [
+      {
+        code: 'HU-7',
+        externalSource: 'jira' as const,
+        externalKey: 'ABC-7',
+        storyPoints: 5,
+      },
+      dto.stories[0],
+    ],
+  };
+
+  it('omite textos largos y aplica las filas dentro de los límites', async () => {
+    const valid = {
+      ...dto.stories[0],
+      name: 'a'.repeat(180),
+      description: 'b'.repeat(5000),
+    };
+    const input = {
+      stories: [
+        valid,
+        { ...dto.stories[0], name: 'a'.repeat(181) },
+        { ...dto.stories[0], description: 'b'.repeat(5001) },
+      ],
+    };
+    const preview = await service.preview('t', 's', user, input);
+    expect(preview.errors).toEqual([]);
+    expect(preview.creates.map(({ row }) => row)).toEqual([1]);
+    expect(preview.skipped).toMatchObject([
+      {
+        row: 2,
+        reason: 'too_long',
+        message:
+          'El nombre tiene 181 caracteres y el máximo es 180. Acórtalo y vuelve a cargarla',
+      },
+      {
+        row: 3,
+        reason: 'too_long',
+        message:
+          'La descripción tiene 5001 caracteres y el máximo es 5000. Acórtala y vuelve a cargarla',
+      },
+    ]);
+    await service.apply('t', 's', user, {
+      ...input,
+      confirmationToken: preview.confirmationToken!,
+    });
+    expect(repo.apply.mock.calls[0][2]).toEqual([
+      {
+        expected_id: null,
+        name: valid.name,
+        description: valid.description,
+        story_points: 3,
+      },
+    ]);
+  });
+
+  it('expone el cambio pendiente y no emite token sin respuesta', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
+    const preview = await service.preview('t', 's', user, mixedOverwrite);
+    expect(preview.confirmationToken).toBeNull();
+    expect(preview.updates).toEqual([]);
+    expect(preview.pendingOverwrite).toMatchObject([
+      { row: 1, code: 'HU-7', changes: { storyPoints: { from: 3, to: 5 } } },
+    ]);
+    expect(preview.pendingOverwrite[0]).not.toHaveProperty('dbRow');
+    expect(preview.warnings).toEqual([]);
+  });
+
+  it.each([true, false])(
+    'aplica la decisión overwrite=%s',
+    async (overwrite) => {
+      repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
+      const input = { ...mixedOverwrite, overwrite };
+      const preview = await service.preview('t', 's', user, input);
+      expect(preview.confirmationToken).toEqual(expect.any(String));
+      expect(preview.pendingOverwrite).toEqual([]);
+      expect(preview.updates.map(({ code }) => code)).toEqual(
+        overwrite ? ['HU-7'] : [],
+      );
+      expect(preview.skipped.map(({ reason }) => reason)).toEqual(
+        overwrite ? [] : ['kept'],
+      );
+      expect(preview.warnings.map(({ message }) => message)).toEqual(
+        overwrite
+          ? [
+              'Ya existe una historia con la referencia ABC-7 (HU-7). Se va a sobrescribir',
+            ]
+          : [],
+      );
+      await service.apply('t', 's', user, {
+        ...input,
+        confirmationToken: preview.confirmationToken!,
+      });
+      expect(repo.apply.mock.calls[0][2]).toEqual([
+        ...(overwrite
+          ? [
+              {
+                expected_id: 'old',
+                code: 'HU-7',
+                external_source: 'jira',
+                external_key: 'ABC-7',
+                story_points: 5,
+              },
+            ]
+          : []),
+        { expected_id: null, name: 'Historia', story_points: 3 },
+      ]);
+    },
+  );
+
+  it('permite confirmar una reimportación idéntica sin preguntar', async () => {
+    repo.findStoriesByReferences.mockResolvedValue([
+      existingStory({ external_source: 'jira', external_key: 'ABC-7' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [
+        { ...dto.stories[0], externalSource: 'jira', externalKey: 'ABC-7' },
+      ],
+    });
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    expect(preview.updates).toMatchObject([{ code: 'HU-7', changes: {} }]);
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['in_progress', 'En progreso'],
+    ['blocked', 'Bloqueada'],
+  ])('avisa del retroceso desde %s', async (status, label) => {
+    repo.findStoriesByCodes.mockResolvedValue([existingStory({ status })]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ code: 'HU-7', status: 'planned' }],
+      overwrite: true,
+    });
+    expect(preview.warnings).toEqual([
+      { row: 1, message: `Retroceso de estado: ${label} → Planificada` },
+    ]);
+  });
+
+  it('rechaza cambiar overwrite aun cuando el plan sea idéntico', async () => {
+    const preview = await service.preview('t', 's', user, {
+      ...dto,
+      overwrite: true,
+    });
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    await expect(
+      service.apply('t', 's', user, {
+        ...dto,
+        overwrite: false,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+  it('conserva las HU existentes sin validar sus cambios y permite crear las nuevas', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ status: 'completed' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      overwrite: false,
+      stories: [
+        {
+          code: 'HU-7',
+          name: 'x'.repeat(181),
+          description: 'x'.repeat(5001),
+          status: 'in_progress',
+          assigneeName: 'Desconocido',
+        },
+        ...dto.stories,
+      ],
+    });
+    expect(preview.skipped).toMatchObject([
+      { reason: 'kept', message: 'Se conservará la HU existente sin cambios' },
+    ]);
+    expect(preview.errors).toEqual([]);
+    expect(preview.blocked).toEqual([]);
+    expect(preview.warnings).toEqual([]);
+    expect(preview.assigneeConfirmations).toEqual([]);
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.creates).toHaveLength(1);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    expect(repo.findAssigneeDirectory).not.toHaveBeenCalled();
+  });
+
+  it('ignora espacios exteriores y CRLF al comparar nombre y descripción', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ name: '  A\r\nB  ', description: '  C\r\nD  ' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ code: 'HU-7', name: 'A\nB', description: 'C\nD' }],
+    });
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.updates).toMatchObject([{ changes: {} }]);
+  });
+
+  it('rechaza confirmar con overwrite true un token emitido sin overwrite', async () => {
+    const preview = await service.preview('t', 's', user, dto);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    await expect(
+      service.apply('t', 's', user, {
+        ...dto,
+        overwrite: true,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+
+  it('omite too_long al crear un sprint y permite cargar la HU válida', async () => {
+    const preview = await service.previewNewSprint('t', user, config, {
+      stories: [...dto.stories, { name: 'x'.repeat(181), storyPoints: 1 }],
+    });
+    expect(preview.skipped).toMatchObject([{ row: 2, reason: 'too_long' }]);
+    expect(preview.creates).toHaveLength(1);
+    expect(preview.errors).toEqual([]);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
   });
 });

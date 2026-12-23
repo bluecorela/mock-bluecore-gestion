@@ -10,14 +10,14 @@ const validate = (value: unknown) =>
   pipe.transform(value, { type: 'body', metatype: StoryLoadDto });
 const row = { name: 'Historia', storyPoints: 0 };
 describe('StoryLoadDto', () => {
-  it('acepta descripciones de 5000 caracteres', async () => {
+  it('acepta descripciones de 50000 caracteres', async () => {
     await expect(
-      validate({ stories: [{ ...row, description: 'a'.repeat(5000) }] }),
+      validate({ stories: [{ ...row, description: 'a'.repeat(50000) }] }),
     ).resolves.toBeInstanceOf(StoryLoadDto);
   });
-  it('rechaza descripciones de 5001 caracteres', async () => {
+  it('rechaza descripciones de 50001 caracteres', async () => {
     await expect(
-      validate({ stories: [{ ...row, description: 'a'.repeat(5001) }] }),
+      validate({ stories: [{ ...row, description: 'a'.repeat(50001) }] }),
     ).rejects.toThrow();
   });
   it.each(['', '   '])('discards empty optional strings %j', async (empty) => {
@@ -54,7 +54,7 @@ describe('StoryLoadDto', () => {
     { ...row, estimatedWorkDays: 1.234 },
     { ...row, estimatedWorkDays: -1 },
     { ...row, status: 'cancelled' },
-    { ...row, name: 'a'.repeat(181) },
+    { ...row, name: 'a'.repeat(2001) },
     { ...row, code: 'a'.repeat(61) },
     { ...row, assigneeEmail: 'bad' },
   ])('rejects %j', async (invalid) => {
@@ -96,7 +96,7 @@ describe('StoryLoadDto', () => {
     { externalKey: 'a'.repeat(61) },
     { externalKey: '' },
     { externalKey: null },
-    { assigneeName: 'a'.repeat(181) },
+    { assigneeName: 'a'.repeat(2001) },
     { withoutAssignee: false },
     { withoutAssignee: 'true' },
     { withoutAssignee: null },
@@ -112,6 +112,12 @@ describe('StoryLoadDto', () => {
       await expect(validate({ stories: [identified] })).resolves.toMatchObject({
         stories: [identified],
       });
+    },
+  );
+  it.each([null, 'true', 1, {}])(
+    'rejects invalid overwrite %j',
+    async (overwrite) => {
+      await expect(validate({ stories: [row], overwrite })).rejects.toThrow();
     },
   );
   it('rejects unknown top level fields', async () => {

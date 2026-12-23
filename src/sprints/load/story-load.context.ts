@@ -10,6 +10,7 @@ export async function buildStoryLoadPlan(
   sprint: StoryLoadContext['sprint'] & { startDate: string; endDate: string },
   rows: StoryLoadItemDto[],
   knownStories: StoryLoadContext['stories'] = [],
+  options?: Parameters<typeof planStoryLoad>[2],
 ) {
   const sourcedKeys = (source: 'jira' | 'azure') => [
     ...new Set(
@@ -60,8 +61,8 @@ export async function buildStoryLoadPlan(
     stories: [...stories.values()],
     team: members,
   };
-  const plan = planStoryLoad(rows, context);
+  const plan = planStoryLoad(rows, context, options);
   if (!plan.needsDirectory) return plan;
   const directory = await repository.findAssigneeDirectory();
-  return planStoryLoad(rows, { ...context, directory });
+  return planStoryLoad(rows, { ...context, directory }, options);
 }

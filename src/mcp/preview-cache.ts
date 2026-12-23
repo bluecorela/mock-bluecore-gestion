@@ -40,6 +40,11 @@ export class PreviewCache {
       displayNumber,
     });
   }
+  has(key: string): boolean {
+    const entry = this.entries.get(key);
+    return !!entry && entry.expires > Date.now();
+  }
+
   take(key: string): string | null {
     return this.takeEntry(key)?.token ?? null;
   }
