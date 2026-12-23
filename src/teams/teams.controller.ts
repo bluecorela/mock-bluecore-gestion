@@ -167,10 +167,7 @@ export class TeamsController {
     @Param('sprintId') sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(teamId, user, {
-      leader: ['ARCHITECT', 'SCRUM_MASTER'],
-    });
-    return this.teamsService.getMembersBySprint(teamId, sprintId);
+    return this.teamsService.getMembersBySprint(teamId, sprintId, user);
   }
 
   @Get(':teamId/sprints/:sprintId/metrics')

@@ -7,6 +7,8 @@ import {
   IsInt,
   Min,
   IsOptional,
+  IsBoolean,
+  ValidateIf,
 } from 'class-validator';
 
 export class SoftSkillAnswerDto {
@@ -93,6 +95,14 @@ export class CreateOtoEvaluationDto {
   period: string;
 
   @ApiProperty({
+    description: 'Indica si la sesión es a demanda',
+    required: false,
+  })
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  onDemand?: boolean;
+
+  @ApiProperty({
     description: 'Preguntas de reflexión (texto libre por clave)',
     type: 'object',
     additionalProperties: { type: 'string' },
@@ -127,6 +137,7 @@ export class CreateOtoEvaluationDto {
     required: false,
     type: OtoSummaryDto,
   })
+  @ValidateIf((dto: CreateOtoEvaluationDto) => dto.onDemand === undefined)
   @IsObject()
   @IsOptional()
   summary?: OtoSummaryDto;

@@ -66,6 +66,7 @@ describe('OtoService configuration', () => {
   });
 
   it('returns the complete One to One team context', async () => {
+    const uuid = '5fbda117-3e7e-4265-ab85-37c2a664e684';
     const dataService = {
       getTeam: jest.fn().mockResolvedValue({ id: 'gb-web', name: 'GB Web' }),
       getEvaluationMembers: jest
@@ -73,7 +74,7 @@ describe('OtoService configuration', () => {
         .mockResolvedValue([{ id: 'employee-1', evaluable: true }]),
       getSprintsByTeam: jest
         .fn()
-        .mockResolvedValue([{ code: 'sprint-1', sprint_number: 7 }]),
+        .mockResolvedValue([{ id: uuid, code: 'sprint-1', sprint_number: 7 }]),
       getOtoConfig: jest.fn().mockResolvedValue({ sections: [] }),
       getOtoHistory: jest.fn().mockResolvedValue([{ id: 'session-1' }]),
     };
@@ -88,6 +89,7 @@ describe('OtoService configuration', () => {
         {
           id: 'sprint-1',
           name: 'sprint-1',
+          uuid,
           sprintNumber: 7,
           sprintClosed: null,
         },

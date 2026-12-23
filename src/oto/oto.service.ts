@@ -207,6 +207,7 @@ export class OtoService {
       members,
       sprints: sprints.map((sprint) => ({
         id: sprint.code,
+        uuid: sprint.id,
         name: sprint.code,
         sprintNumber: sprint.sprint_number,
         startDate: sprint.start_date ?? null,

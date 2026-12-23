@@ -110,9 +110,28 @@ describe('Rutas REST para Arquitecto y Scrum Master integrantes', () => {
     jest
       .spyOn(supabase, 'getSprintEvaluationStatus')
       .mockResolvedValue({ sprintId: sprint } as never);
-    jest
-      .spyOn(supabase, 'getLegacyMembersBySprint')
-      .mockResolvedValue(marker as never);
+    jest.spyOn(supabase, 'getLegacyMembersBySprint');
+    jest.spyOn(supabase, 'getMembersBySprint').mockResolvedValue([
+      {
+        id: 'evaluacion',
+        employeeId: 'persona-uuid',
+        employeeCode: 'persona',
+        name: 'Persona',
+        assigned_tasks: 12,
+        delivered_tasks: 10,
+        returned_tasks: 2,
+        code_quality: 8.5,
+      },
+      {
+        id: 'evaluacion-2',
+        employeeId: 'persona-2-uuid',
+        employeeCode: 'persona-2',
+        assigned_tasks: null,
+        delivered_tasks: null,
+        returned_tasks: null,
+        code_quality: null,
+      },
+    ] as Awaited<ReturnType<SupabaseDataService['getMembersBySprint']>>);
     jest
       .spyOn(supabase, 'getMetrics')
       .mockResolvedValue({ summary: marker } as never);
@@ -189,13 +208,42 @@ describe('Rutas REST para Arquitecto y Scrum Master integrantes', () => {
     },
   );
 
-  it.each(['architect', 'sm'])(
-    '%s designado conserva métricas y miembros por sprint',
-    async (employeeId) => {
-      const user = { employeeId, role: 'Scrum Master' } as AuthenticatedUser;
-      await expect(teams.getMembers(code, sprint, user)).resolves.toEqual(
-        marker,
-      );
+  it.each([
+    ['Admin', 'admin', true],
+    ['Arquitecto', 'architect', true],
+    ['Scrum Master', 'sm', false],
+  ])(
+    '%s recibe solo sus campos permitidos de integrantes por sprint',
+    async (role, employeeId, canReadMetrics) => {
+      const user = { employeeId, role } as AuthenticatedUser;
+      const uuid = '5fbda117-3e7e-4265-ab85-37c2a664e684';
+      const members = await teams.getMembers(code, uuid, user);
+      expect(supabase.getMembersBySprint).toHaveBeenCalledWith(code, uuid);
+      expect(members).toMatchObject([
+        { id: 'persona', employeeId: 'persona-uuid' },
+        { id: 'persona-2', employeeId: 'persona-2-uuid' },
+      ]);
+      const metrics = [
+        {
+          assignedTasks: 12,
+          deliveredTasks: 10,
+          returnedTasks: 2,
+          codeQuality: 8.5,
+        },
+        {
+          assignedTasks: 0,
+          deliveredTasks: 0,
+          returnedTasks: 0,
+          codeQuality: 0,
+        },
+      ];
+      if (canReadMetrics) expect(members).toMatchObject(metrics);
+      else
+        for (const member of members) {
+          for (const field of Object.keys(metrics[0])) {
+            expect(member).not.toHaveProperty(field);
+          }
+        }
       await expect(teams.getMetricas(code, sprint, user)).resolves.toEqual({
         summary: marker,
       });

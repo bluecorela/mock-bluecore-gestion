@@ -8,6 +8,7 @@ import { OrganizationRepository } from '../organization/repositories/organizatio
 import { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { AuthGuard } from '../auth/auth.guard';
 import { Test } from '@nestjs/testing';
+import { CreateOtoEvaluationDto } from '../oto/dto/create-oto-evaluation.dto';
 import { OtoController } from '../oto/oto.controller';
 import { OtoService } from '../oto/oto.service';
 import { CoverageEvaluationsController } from '../performance/coverage-evaluations.controller';
@@ -645,6 +646,121 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
           ),
         ).resolves.toMatchObject({ evaluationNumber: 4 });
         expect(sessions.eq).toHaveBeenCalledWith('counts_toward_cycle', counts);
+      },
+    );
+
+    it.each([
+      ['sm', false],
+      ['otro-arquitecto', true],
+    ])(
+      'avisa cuando cambia el tipo para %s antes de validar el resumen',
+      async (engineerName, onDemand) => {
+        const body: CreateOtoEvaluationDto = await new ValidationPipe({
+          whitelist: true,
+          forbidNonWhitelisted: true,
+          transform: true,
+        }).transform(
+          {
+            ...otoEvaluation,
+            engineerName,
+            onDemand,
+            summary: onDemand ? undefined : 'Resumen inválido',
+          },
+          {
+            type: 'body',
+            metatype: CreateOtoEvaluationDto,
+          },
+        );
+        await expect(oto.save(body, admin)).rejects.toMatchObject({
+          status: 409,
+          response: {
+            code: 'EVALUATION_KIND_CHANGED',
+            message: expect.stringMatching(
+              /cambió.*no se guardó nada.*se actualizaron los datos/i,
+            ),
+          },
+        });
+        expect(insertSession).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([null, 'false', 0])(
+      'rechaza onDemand no booleano (%j)',
+      async (onDemand) => {
+        await expect(
+          new ValidationPipe({ whitelist: true, transform: true }).transform(
+            {
+              ...otoEvaluation,
+              onDemand,
+            },
+            { type: 'body', metatype: CreateOtoEvaluationDto },
+          ),
+        ).rejects.toMatchObject({ status: 400 });
+        expect(insertSession).not.toHaveBeenCalled();
+      },
+    );
+
+    it('mantiene el 403 del Arquitecto si el integrante pasó a ser líder', async () => {
+      const architect = { ...admin, employeeId: 'ana', role: 'Arquitecto' };
+      const body = { ...otoEvaluation, engineerName: 'sm', onDemand: false };
+      await expect(oto.save(body, architect)).rejects.toMatchObject({
+        status: 403,
+      });
+      expect(insertSession).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [[2, 3, 4], 2, 4],
+      [[1, 3, 4], 1, 4],
+      [[1, 2, 3], 1, 3],
+      [[3], 3, 3],
+    ])(
+      'guarda los extremos reales del bloque %j',
+      async (numbers, first, last) => {
+        const sprints = {
+          ...readQuery(
+            numbers.map((sprint_number) => ({
+              id: `sprint-${sprint_number}`,
+              sprint_number,
+            })),
+          ),
+          gte: jest.fn().mockReturnThis(),
+          lte: jest.fn().mockReturnThis(),
+        };
+        const base = from.getMockImplementation()!;
+        from.mockImplementation((table) =>
+          table === 'sprints' ? sprints : base(table),
+        );
+        const period = `Sprint ${first} al Sprint ${last}`;
+        const body = {
+          ...otoEvaluation,
+          engineerName: 'otro-arquitecto',
+          onDemand: false,
+          period,
+          evaluationNumber: 1,
+        };
+        if (first !== last) {
+          await expect(
+            oto.save(
+              { ...body, period: `Sprint ${last} al Sprint ${last}` },
+              admin,
+            ),
+          ).rejects.toMatchObject({ status: 400 });
+          expect(insertSession).not.toHaveBeenCalled();
+        }
+        await expect(oto.save(body, admin)).resolves.toMatchObject({
+          ok: true,
+        });
+        expect(sprints.eq).toHaveBeenCalledWith('team_id', team.id);
+        expect(sprints.gte).toHaveBeenCalledWith('sprint_number', 1);
+        expect(sprints.lte).toHaveBeenCalledWith('sprint_number', 4);
+        expect(insertSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            period,
+            sprint_from_id: `sprint-${first}`,
+            sprint_to_id: `sprint-${last}`,
+          }),
+        );
       },
     );
 
@@ -1745,6 +1861,89 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
       });
     });
 
+    it('reserva las coberturas anteriores del Pool para el Admin y conserva evaluador y equipo', async () => {
+      const previousId = 'febc62c9-ee29-4eb6-a30f-f8aca1eadbb3';
+      const startedAt = '2026-10-01T05:00:00+00:00';
+      const closedAt = '2026-12-01T05:00:00+00:00';
+      cycles.push({
+        ...cycle,
+        id: previousId,
+        team_id: pool.id,
+        status: 'completed',
+      });
+      const earlier = {
+        ...evaluationRow,
+        id: 'anterior',
+        employee_id: 'before-cycle',
+        evaluated_at: closedAt,
+      };
+      evaluationRows = [earlier, evaluationRow];
+      const base = rpc.getMockImplementation()!;
+      rpc.mockImplementation(async (name, args) => {
+        if (name === 'pool_coverage_evaluation_cycles') {
+          const assignment = {
+            pool_cycle_started_at: startedAt,
+            pool_cycle_closed_at: closedAt,
+          };
+          return {
+            data: [
+              {
+                ...assignment,
+                evaluation_id: earlier.id,
+                pool_cycle_id: previousId,
+              },
+              {
+                ...assignment,
+                evaluation_id: evaluationRow.id,
+                pool_cycle_id: 'pool-cycle',
+              },
+            ],
+            error: null,
+          };
+        }
+        if (
+          name === 'performance_cycle_progress' &&
+          args.p_team_id === pool.id
+        ) {
+          return progress([], 1, [evaluationRow.id]);
+        }
+        return base(name, args);
+      });
+      await expect(
+        performance.getContext(pool.code, architect),
+      ).rejects.toMatchObject({ status: 403 });
+      await expect(
+        performance.getContext(destination.code, architect),
+      ).resolves.toMatchObject({
+        previousCoverageEvaluations: [],
+      });
+      expect(rpc).not.toHaveBeenCalledWith(
+        'pool_coverage_evaluation_cycles',
+        expect.anything(),
+      );
+      await expect(
+        performance.getContext(pool.code, admin),
+      ).resolves.toMatchObject({
+        coverageEvaluations: [{ id: evaluationRow.id }],
+        previousCoverageEvaluations: [
+          {
+            id: earlier.id,
+            cycleId: earlier.cycle_id,
+            employeeId: earlier.employee_id,
+            evaluatorName: 'architect',
+            coverageTeam: {
+              id: destination.id,
+              code: destination.code,
+              name: destination.name,
+            },
+            poolCycleId: previousId,
+            poolCycleStartedAt: startedAt,
+            poolCycleClosedAt: closedAt,
+          },
+        ],
+      });
+    });
+
     it('muestra el crédito del destino y el pendiente real aunque el Pool no tenga ciclo', async () => {
       cycles = cycles.filter((row) => row.team_id !== pool.id);
       await expect(
@@ -1753,6 +1952,7 @@ describe('Escrituras de evaluaciones en equipos inactivos', () => {
         activeEnablement: null,
         pendingEmployeeIds: [replacement],
         coverageEvaluations: [],
+        previousCoverageEvaluations: [],
       });
       evaluationRows = [evaluationRow];
       await expect(

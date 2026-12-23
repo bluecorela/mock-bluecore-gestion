@@ -359,6 +359,7 @@ export class PerformanceService {
       isPool,
       coverages: [],
       coverageEvaluations: [],
+      previousCoverageEvaluations: [],
       pendingEmployeeIds:
         activeEnablement?.pendingEmployeeIds ??
         members

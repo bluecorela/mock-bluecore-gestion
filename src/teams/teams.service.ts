@@ -13,7 +13,6 @@ import {
   TeamDashboardData,
   TeamSprintResponse,
   SaveEvaluationRequest,
-  MemberSummary,
   SprintStatus,
   OperationalSprintStatus,
 } from '../supabase/interfaces/supabase-interface';
@@ -325,8 +324,20 @@ export class TeamsService {
   async getMembersBySprint(
     teamId: string,
     sprintId: string,
-  ): Promise<MemberSummary[]> {
-    return this.supabaseDataService.getLegacyMembersBySprint(teamId, sprintId);
+    user: AuthenticatedUser,
+  ) {
+    const leaders = await this.assertTeamAccess(teamId, user, {
+      leader: ['ARCHITECT', 'SCRUM_MASTER'],
+    });
+    const includeMetrics =
+      user.role === 'Admin' ||
+      (user.role === 'Arquitecto' &&
+        leaders?.architect?.id === user.employeeId);
+    return this.supabaseDataService.getLegacyMembersBySprint(
+      teamId,
+      sprintId,
+      includeMetrics,
+    );
   }
 
   async getTeam(teamId: string): Promise<Team | null> {

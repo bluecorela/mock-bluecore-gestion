@@ -79,6 +79,10 @@ export class OtoController {
   @Post()
   @ApiOperation({ summary: 'Guardar una evaluación One to One' })
   @ApiResponse({ status: 201, description: 'Evaluación guardada' })
+  @ApiResponse({
+    status: 409,
+    description: 'El tipo de sesión cambió o el número ya está en uso',
+  })
   async save(
     @Body() data: CreateOtoEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,

@@ -73,6 +73,38 @@ describe('SupabaseDataService: evaluación por número visible', () => {
     ]);
   });
 
+  it('resuelve el UUID dentro del equipo y conserva la N interna distinta de la visible', async () => {
+    const uuid = '5fbda117-3e7e-4265-ab85-37c2a664e684';
+    sprintQuery.maybeSingle
+      .mockResolvedValueOnce({
+        data: { id: uuid, sprint_number: 1, name: 'Sprint-5' },
+        error: null,
+      })
+      .mockResolvedValueOnce({ data: null, error: null });
+    teamQuery.maybeSingle
+      .mockResolvedValueOnce({
+        data: { id: 'uuid-equipo', code: 'equipo' },
+        error: null,
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'uuid-otro', code: 'otro' },
+        error: null,
+      });
+
+    await expect(service.getSprint('equipo', uuid)).resolves.toMatchObject({
+      id: uuid,
+      sprint_number: 1,
+      code: 'Sprint-5',
+    });
+    await expect(service.getSprint('otro', uuid)).resolves.toBeNull();
+    expect(sprintQuery.eq.mock.calls).toEqual([
+      ['team_id', 'uuid-equipo'],
+      ['id', uuid],
+      ['team_id', 'uuid-otro'],
+      ['id', uuid],
+    ]);
+  });
+
   it('pasa la N visible y traduce una colisión de la RPC a HTTP 409', async () => {
     const message = 'Ya existe Sprint-5 en este equipo. Recarga los datos';
     rpc.mockResolvedValue({
