@@ -8,6 +8,18 @@ describe('sprint error codes', () => {
     ['SPRINT_NOT_FOUND', 404, 'Sprint no encontrado'],
     ['STORY_NOT_FOUND', 404, 'Historia de usuario no encontrada'],
     ['INITIATIVE_NOT_FOUND', 404, 'Iniciativa del sprint no encontrada'],
+    ['TEAM_INITIATIVE_NOT_FOUND', 404, 'Iniciativa del equipo no encontrada'],
+    ['INITIATIVE_ALREADY_COMPLETED', 409, 'La iniciativa ya está completada'],
+    [
+      'INITIATIVE_NAME_TAKEN',
+      409,
+      'Ya existe una iniciativa activa con ese nombre',
+    ],
+    [
+      'INITIATIVE_CHANGED',
+      409,
+      'La iniciativa cambió. Recarga e inténtalo de nuevo.',
+    ],
     ['SPRINT_COMPLETED', 400, 'No se puede modificar un sprint completado'],
     ['SPRINT_NOT_WRITABLE', 400, 'Mensaje con fecha o variante'],
     ['SPRINT_NOT_PLANNED', 400, 'Solo se puede iniciar un sprint planificado'],

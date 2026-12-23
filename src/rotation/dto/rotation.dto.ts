@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional } from 'class-validator';
+import { IsString, IsNotEmpty } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class RotatePersonnelDto {
@@ -19,55 +19,4 @@ export class RotatePersonnelDto {
   @IsString()
   @IsNotEmpty()
   sourceTeamId: string;
-}
-
-export class VacationDto {
-  @ApiProperty({
-    description: 'ID del personal que sale de vacaciones',
-    example: 'person-123',
-  })
-  @IsString()
-  @IsNotEmpty()
-  personnelId: string;
-
-  @ApiProperty({ description: 'ID del equipo origen', example: 'team-789' })
-  @IsString()
-  @IsNotEmpty()
-  sourceTeamId: string;
-
-  @ApiProperty({
-    description: 'ID del reemplazo activo en el pool de vacaciones',
-    example: 'person-999',
-  })
-  @IsString()
-  @IsNotEmpty()
-  replacementId: string;
-}
-
-export class ReintegrateDto {
-  @ApiProperty({
-    description: 'ID del personal a reintegrar',
-    example: 'person-123',
-  })
-  @IsString()
-  @IsNotEmpty()
-  personnelId: string;
-
-  @ApiProperty({
-    description: 'ID del equipo destino (opcional)',
-    example: 'team-456',
-    required: false,
-  })
-  @IsString()
-  @IsOptional()
-  destinationTeamId?: string;
-
-  @ApiProperty({
-    description: 'ID del equipo origen (opcional)',
-    example: 'pool-de-vacaciones',
-    required: false,
-  })
-  @IsString()
-  @IsOptional()
-  sourceTeamId?: string;
 }

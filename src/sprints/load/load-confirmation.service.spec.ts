@@ -98,6 +98,21 @@ describe('LoadConfirmationService', () => {
     rejects(service, service.issue(input).token, { ...input, ...change });
   });
 
+  it.each([
+    ['team_create', 'equipo normalizado'],
+    ['team_edit', '12345678-1234-4234-8234-123456789abc'],
+  ] as const)(
+    'verifica la operación %s vinculada al equipo',
+    (operation, target) => {
+      const teamInput = { ...input, operation, target };
+      const { token } = service.issue(teamInput);
+      expect(service.verify(token, teamInput)).toEqual({
+        confirmationId: expect.any(String),
+      });
+      rejects(service, token, { ...teamInput, target: 'otro equipo' });
+    },
+  );
+
   it('no normaliza espacios: el contenido con espacios distintos se rechaza (lo normalizan los callers)', () => {
     const { token } = service.issue(input);
     rejects(service, token, {

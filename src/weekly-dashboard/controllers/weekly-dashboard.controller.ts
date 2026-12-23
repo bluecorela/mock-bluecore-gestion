@@ -79,7 +79,10 @@ export class WeeklyDashboardController {
     @Body() input: SaveWeeklyReportDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.organizationService.assertTeamAccess(teamId, user);
+    await this.organizationService.assertTeamLeader(teamId, user, [
+      'ARCHITECT',
+      'SCRUM_MASTER',
+    ]);
     return this.service.saveReport(teamId, input);
   }
 

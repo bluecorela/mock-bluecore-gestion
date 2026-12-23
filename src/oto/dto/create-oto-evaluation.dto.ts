@@ -4,7 +4,11 @@ import {
   IsString,
   IsObject,
   IsNumber,
+  IsInt,
+  Min,
   IsOptional,
+  IsBoolean,
+  ValidateIf,
 } from 'class-validator';
 
 export class SoftSkillAnswerDto {
@@ -77,7 +81,8 @@ export class CreateOtoEvaluationDto {
     example: 1,
     required: false,
   })
-  @IsNumber()
+  @IsInt()
+  @Min(1)
   @IsOptional()
   evaluationNumber?: number;
 
@@ -88,6 +93,14 @@ export class CreateOtoEvaluationDto {
   @IsString()
   @IsNotEmpty()
   period: string;
+
+  @ApiProperty({
+    description: 'Indica si la sesión es a demanda',
+    required: false,
+  })
+  @ValidateIf((_dto, value: unknown) => value !== undefined)
+  @IsBoolean()
+  onDemand?: boolean;
 
   @ApiProperty({
     description: 'Preguntas de reflexión (texto libre por clave)',
@@ -119,10 +132,13 @@ export class CreateOtoEvaluationDto {
   finalSummary: { [key: string]: string };
 
   @ApiProperty({
-    description: 'Resumen de métricas de los 4 sprints',
+    description:
+      'Resumen de métricas de los 4 sprints, omitible en sesiones a demanda',
+    required: false,
     type: OtoSummaryDto,
   })
+  @ValidateIf((dto: CreateOtoEvaluationDto) => dto.onDemand === undefined)
   @IsObject()
-  @IsNotEmpty()
-  summary: OtoSummaryDto;
+  @IsOptional()
+  summary?: OtoSummaryDto;
 }

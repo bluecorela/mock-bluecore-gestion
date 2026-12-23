@@ -42,6 +42,12 @@ describe('StoryLoadRepository', () => {
       409,
       'Hay otra operación en curso sobre este sprint; inténtalo de nuevo',
     ]),
+    [
+      '40001',
+      'secret',
+      409,
+      'La operación entró en conflicto con otro cambio. Reintenta la operación.',
+    ],
     ['23505', 'secret', 409, 'Conflicto al guardar la carga'],
     ['XX000', 'secret', 500, 'No se pudo guardar la carga'],
   ])('translates %s %s', async (code, message, status, expected) => {
@@ -76,7 +82,7 @@ describe('StoryLoadRepository', () => {
     ];
     const query = {
       select: jest.fn().mockReturnThis(),
-      in: jest.fn().mockResolvedValue({ data: matches, error: null }),
+      filter: jest.fn().mockResolvedValue({ data: matches, error: null }),
     };
     const from = jest.fn().mockReturnValue(query);
     const repository = new StoryLoadRepository({
@@ -89,13 +95,55 @@ describe('StoryLoadRepository', () => {
     expect(query.select).toHaveBeenCalledWith(
       // sprint_user_stories tiene dos FK a sprints (sprint_id y carried_from_sprint_id):
       // sin el hint PostgREST responde PGRST201 (embed ambiguo) y la API da 500.
-      'id, code, sprint_id, sprints!sprint_user_stories_sprint_id_fkey!inner(name, team_id, status)',
+      expect.stringContaining(
+        'sprints!sprint_user_stories_sprint_id_fkey!inner(id, name, team_id, status, start_date, end_date)',
+      ),
     );
-    expect(query.in).toHaveBeenCalledWith('code', ['HU-1']);
+    expect(query.filter).toHaveBeenCalledWith('code', 'in', '("HU-1")');
     from.mockClear();
     await expect(repository.findStoriesByCodes([])).resolves.toEqual([]);
     expect(from).not.toHaveBeenCalled();
   });
+  it('limits references to the requested team and source', async () => {
+    const query = {
+      select: jest.fn().mockReturnThis(),
+      filter: jest.fn().mockReturnThis(),
+      eq: jest.fn().mockReturnThis(),
+      then: (resolve: (value: unknown) => unknown) =>
+        Promise.resolve({ data: [], error: null }).then(resolve),
+    };
+    const repository = new StoryLoadRepository({
+      getV2Client: () => ({ from: () => query }),
+    } as unknown as SupabaseClient);
+    await repository.findStoriesByReferences('team', 'azure', ['HT-13']);
+    expect(query.select).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'sprints!sprint_user_stories_sprint_id_fkey!inner',
+      ),
+    );
+    expect(query.filter).toHaveBeenCalledWith(
+      'external_key',
+      'in',
+      '("HT-13")',
+    );
+    expect(query.eq.mock.calls).toEqual([
+      ['sprints.team_id', 'team'],
+      ['external_source', 'azure'],
+    ]);
+  });
+
+  it.each([
+    { details: 'ASSIGNEE_NOT_IN_TEAM' },
+    { details: 'ASSIGNEE_ON_VACATION' },
+    { message: 'No se puede actualizar una HU finalizada (HU-7)' },
+  ])('invalida la vista previa ante cambios concurrentes %j', async (error) => {
+    rpc.mockResolvedValue({ error: { code: 'P0001', ...error } });
+    await expect(repo.apply('t', 's', [], 'c', 'e')).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'LOAD_PREVIEW_CHANGED' },
+    });
+  });
+
   it('passes snake case rows and confirmation to the RPC', async () => {
     const result = { created: [{ id: 'id', code: 'HU-1' }], updated: [] };
     rpc.mockResolvedValue({ data: result, error: null });

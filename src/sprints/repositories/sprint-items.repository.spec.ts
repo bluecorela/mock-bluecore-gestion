@@ -51,6 +51,35 @@ describe('SprintItemsService con errores de escritura del repositorio', () => {
       response: { statusCode: 404, code: 'STORY_NOT_FOUND' },
     });
   });
+
+  it.each([true, false])(
+    'envía el DELETE a la RPC y devuelve masterCancelled=%s',
+    async (masterCancelled) => {
+      rpc.mockResolvedValue({ data: masterCancelled, error: null });
+      await expect(
+        service.remove('team', 'sprint', 'item', 'initiatives'),
+      ).resolves.toEqual({ masterCancelled });
+      expect(rpc).toHaveBeenCalledWith('delete_sprint_initiative', {
+        p_team_id: 'team',
+        p_sprint_id: 'sprint',
+        p_item_id: 'item',
+      });
+      expect(from).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['INITIATIVE_NOT_FOUND', 404],
+    ['SPRINT_NOT_WRITABLE', 400],
+  ])('traduce %s al eliminar una iniciativa', async (code, status) => {
+    rpc.mockResolvedValue({ error: { code: 'P0001', details: code } });
+    await expect(
+      service.remove('team', 'sprint', 'item', 'initiatives'),
+    ).rejects.toMatchObject({
+      status,
+      response: { code },
+    });
+  });
   it('devuelve 400 y el mensaje si el sprint se cierra después de requireWritableSprint', async () => {
     rpc.mockResolvedValue({ data: 'HU-1', error: null });
     from.mockReturnValue({ insert });
@@ -154,6 +183,49 @@ describe('SprintItemsRepository con códigos duplicados', () => {
     },
   );
 
+  it.each([
+    [
+      'create',
+      { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
+      400,
+      'El responsable debe ser integrante activo, líder vigente o cubrir al equipo durante el sprint',
+    ],
+    [
+      'update',
+      { code: 'P0001', details: 'ASSIGNEE_NOT_IN_TEAM' },
+      400,
+      'El responsable debe ser integrante activo, líder vigente o cubrir al equipo durante el sprint',
+    ],
+    [
+      'create',
+      { code: 'P0001', details: 'ASSIGNEE_ON_VACATION' },
+      409,
+      'La persona está de vacaciones durante todo el sprint',
+    ],
+    [
+      'update',
+      { code: '40001' },
+      409,
+      'Cambió el acceso al equipo. Reintenta la operación.',
+    ],
+  ] as const)(
+    '%s traduce errores de asignación de la base %j',
+    async (method, error, status, message) => {
+      single.mockResolvedValue({ data: null, error });
+      const assigned = { assigned_employee_id: 'e' };
+      const request =
+        method === 'create'
+          ? repository.create('sprint_user_stories', assigned)
+          : repository.update(
+              'sprint_user_stories',
+              'sprint',
+              'story',
+              assigned,
+            );
+      await expect(request).rejects.toMatchObject({ status, message });
+    },
+  );
+
   it.each(['create', 'update'] as const)(
     '%s conserva el mensaje de conflicto de bugs',
     async (operation) => {
@@ -233,13 +305,90 @@ describe('SprintItemsRepository lista bugs con su HU', () => {
     }).compile();
     const repository = module.get(SprintItemsRepository);
     expect(await repository.findAll('sprint_bugs', 'source')).toEqual([
-      { id: 'bug', storyId, story },
+      { id: 'bug', storyId, story, responsibleEmployeeName: null },
     ]);
     expect(query.select).toHaveBeenCalledWith(
-      '*,story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)',
+      '*,responsible:employees!responsible_employee_id(full_name),story:sprint_user_stories!sprint_bugs_story_id_fkey(code,name)',
     );
     expect(query.eq.mock.calls).toEqual([['sprint_id', 'source']]);
     await repository.findAll('sprint_user_stories', 'source');
-    expect(query.select).toHaveBeenLastCalledWith('*');
+    expect(query.select).toHaveBeenLastCalledWith(
+      '*,assignee:employees!assigned_employee_id(full_name)',
+    );
   });
+});
+
+describe('Nombres de responsables', () => {
+  it.each([
+    [
+      'sprint_user_stories',
+      { assignee: { full_name: 'Ana' } },
+      { assignedEmployeeName: 'Ana' },
+    ],
+    [
+      'sprint_bugs',
+      { responsible: { full_name: 'Ana' } },
+      { responsibleEmployeeName: 'Ana' },
+    ],
+    [
+      'sprint_risks',
+      {
+        responsible: { full_name: 'Ana' },
+        responsible_name: 'Soporte externo',
+      },
+      {
+        responsibleName: 'Soporte externo',
+        responsibleEmployeeName: 'Ana',
+        resolvedResponsibleName: 'Soporte externo',
+      },
+    ],
+  ] as const)(
+    'devuelve nombres sin consultar integrantes para %s',
+    async (table, data, expected) => {
+      const from = jest.fn(() => ({
+        select: jest.fn().mockReturnThis(),
+        eq: jest.fn().mockReturnThis(),
+        order: jest.fn().mockResolvedValue({ data: [data], error: null }),
+      }));
+      const repo = new SprintItemsRepository({
+        getV2Client: () => ({ from }),
+      } as unknown as SupabaseClient);
+      expect(await repo.findAll(table, 'sprint')).toEqual([
+        expect.objectContaining(expected),
+      ]);
+      expect(from.mock.calls).toEqual([[table]]);
+    },
+  );
+});
+
+it('calcula el estado de la copia con la fecha de referencia de su sprint', async () => {
+  const query = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    order: jest.fn().mockResolvedValue({
+      data: [
+        {
+          status: 'planned',
+          start_date: '2026-09-01',
+          planned_end_date: '2026-09-12',
+          progress_percentage: 40,
+        },
+      ],
+      error: null,
+    }),
+  };
+  const module = await Test.createTestingModule({
+    providers: [
+      SprintItemsRepository,
+      {
+        provide: SupabaseClient,
+        useValue: { getV2Client: () => ({ from: () => query }) },
+      },
+    ],
+  }).compile();
+  const repository = module.get(SprintItemsRepository);
+
+  await expect(
+    repository.findAll('sprint_initiatives', 'sprint-id', '2026-09-05'),
+  ).resolves.toEqual([expect.objectContaining({ status: 'in_progress' })]);
 });

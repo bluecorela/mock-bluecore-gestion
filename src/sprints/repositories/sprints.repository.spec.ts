@@ -8,7 +8,7 @@ import { Test } from '@nestjs/testing';
 import { SupabaseClient } from '../../supabase/supabase.client';
 import { SprintsRepository } from './sprints.repository';
 
-describe('SprintsRepository.startTransactional', () => {
+describe('SprintsRepository RPC', () => {
   const rpc = jest.fn();
   let repository: SprintsRepository;
 
@@ -21,6 +21,49 @@ describe('SprintsRepository.startTransactional', () => {
       ],
     }).compile();
     repository = module.get(SprintsRepository);
+  });
+
+  it('cancela la iniciativa mediante RPC', async () => {
+    rpc.mockResolvedValue({ error: null });
+    await expect(
+      repository.cancelTeamInitiative('team', 'initiative'),
+    ).resolves.toBeUndefined();
+    expect(rpc).toHaveBeenCalledWith('cancel_team_initiative', {
+      p_team_id: 'team',
+      p_initiative_id: 'initiative',
+    });
+  });
+
+  it.each([
+    ['TEAM_INITIATIVE_NOT_FOUND', 404],
+    ['INITIATIVE_ALREADY_COMPLETED', 409],
+  ])('traduce %s al cancelar', async (code, status) => {
+    rpc.mockResolvedValue({ error: { code: 'P0001', details: code } });
+    await expect(
+      repository.cancelTeamInitiative('team', 'initiative'),
+    ).rejects.toMatchObject({
+      status,
+      response: { code },
+    });
+  });
+
+  it('traduce TEAM_INITIATIVE_NOT_FOUND al actualizar', async () => {
+    rpc.mockResolvedValue({
+      error: { code: 'P0001', details: 'TEAM_INITIATIVE_NOT_FOUND' },
+    });
+    await expect(
+      repository.updateTeamInitiative('team', 'initiative', {
+        progress_percentage: 100,
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      response: { code: 'TEAM_INITIATIVE_NOT_FOUND' },
+    });
+    expect(rpc).toHaveBeenCalledWith('update_team_initiative', {
+      p_team_id: 'team',
+      p_initiative_id: 'initiative',
+      p_payload: { progress_percentage: 100 },
+    });
   });
 
   it('prioriza details conocido sobre el texto SQL', async () => {
@@ -291,4 +334,108 @@ describe('SprintsRepository cierre', () => {
       expect(query.eq).toHaveBeenCalledWith('source_sprint_id', 'source');
     },
   );
+});
+
+describe('SprintsRepository displayNumber', () => {
+  const teamId = '11111111-1111-4111-8111-111111111111';
+  const query = {
+    update: jest.fn().mockReturnThis(),
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    order: jest.fn().mockReturnThis(),
+    limit: jest.fn().mockReturnThis(),
+    maybeSingle: jest.fn(),
+  };
+  const rpc = jest.fn();
+  let repository: SprintsRepository;
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    const module = await Test.createTestingModule({
+      providers: [
+        SprintsRepository,
+        {
+          provide: SupabaseClient,
+          useValue: { getV2Client: () => ({ from: () => query, rpc }) },
+        },
+      ],
+    }).compile();
+    repository = module.get(SprintsRepository);
+  });
+
+  it.each([[null, false], [{ display_number: 5 }, true]])(
+    'comprueba si la N está tomada en el equipo con resultado %p',
+    async (data, taken) => {
+      query.maybeSingle.mockResolvedValue({ data, error: null });
+      await expect(repository.hasDisplayNumber(teamId, 5)).resolves.toBe(taken);
+      expect(query.eq.mock.calls).toEqual([
+        ['team_id', teamId],
+        ['display_number', 5],
+      ]);
+    },
+  );
+
+  it.each([
+    [null, 1],
+    [{ display_number: 25 }, 26],
+    [{ display_number: 99998 }, 99999],
+    [{ display_number: 99999 }, null],
+  ])('calcula la siguiente N desde %p', async (data, next) => {
+    query.maybeSingle.mockResolvedValue({ data, error: null });
+    await expect(repository.nextDisplayNumber(teamId)).resolves.toBe(next);
+    expect(query.eq).toHaveBeenCalledWith('team_id', teamId);
+    expect(query.order).toHaveBeenCalledWith('display_number', {
+      ascending: false,
+    });
+    expect(query.limit).toHaveBeenCalledWith(1);
+  });
+
+  it('traduce el 23505 del PATCH con la N real', async () => {
+    query.maybeSingle.mockResolvedValue({
+      error: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "sprints_team_display_number_key"',
+        details: `Key (team_id, display_number)=(${teamId}, 27) already exists.`,
+      },
+    });
+    await expect(
+      repository.update(teamId, 'sprint', { display_number: 27 }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: {
+        code: 'SPRINT_NUMBER_TAKEN',
+        message: 'Ya existe Sprint-27 en este equipo',
+      },
+    });
+  });
+
+  it('propaga el conflicto de la RPC tanto con HU genéricas como con carga firmada', async () => {
+    rpc.mockResolvedValue({
+      error: {
+        code: 'P0001',
+        details: 'SPRINT_NUMBER_TAKEN',
+        message: 'Ya existe Sprint-27 en este equipo',
+      },
+    });
+    const conflict = {
+      status: 409,
+      response: {
+        code: 'SPRINT_NUMBER_TAKEN',
+        message: 'Ya existe Sprint-27 en este equipo',
+      },
+    };
+    await expect(
+      repository.createWithStories(teamId, { display_number: 27 }, 0),
+    ).rejects.toMatchObject(conflict);
+    await expect(
+      repository.createWithStoryLoad(
+        teamId,
+        { display_number: 27 },
+        [],
+        'confirmation',
+        'employee',
+      ),
+    ).rejects.toMatchObject(conflict);
+  });
 });

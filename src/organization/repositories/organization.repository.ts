@@ -1,12 +1,19 @@
+import { panamaDate } from '../../coverages/panama-date';
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { leaderExceptionFromSupabase } from '../../auth/leader-error-codes';
+import { teamExceptionFromSupabase } from '../../team-admin/team-error-codes';
 import { SupabaseClient } from '../../supabase/supabase.client';
+import { POOL_TEAM_CODE } from '../../user-admin/user-admin.planner';
+import { hasRoleReplacement, type RoleAssignment } from '../role-assignments';
+import type { ClientProjectsOverviewDto } from '../dto/projects-overview.dto';
 import {
   TeamLeaders,
+  LedTeam,
   LeaderCandidates,
   ReplaceTeamLeaderResult,
   Client,
@@ -40,6 +47,13 @@ interface EmployeeRow {
 interface LeaderEmployeeRow {
   employees: EmployeeRow;
   roles: { code: string };
+}
+
+interface TeamLeaderRow extends LeaderEmployeeRow {
+  team_projects: {
+    team_id: string;
+    teams: Pick<LedTeam, 'id' | 'code' | 'name'>;
+  };
 }
 
 interface RoleRow {
@@ -87,6 +101,15 @@ export class OrganizationRepository {
     const { data, error } = await query;
     if (error) this.throwDatabaseError('projects', error);
     return (data ?? []).map((row) => this.mapProject(row));
+  }
+
+  async findProjectsOverview(): Promise<ClientProjectsOverviewDto[]> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .rpc('get_projects_overview');
+
+    if (error) this.throwDatabaseError('projects overview', error);
+    return (data ?? []) as ClientProjectsOverviewDto[];
   }
 
   async findClientById(clientId: string): Promise<Client | null> {
@@ -205,6 +228,7 @@ export class OrganizationRepository {
       .getV2Client()
       .from('teams')
       .select('*')
+      .eq('status', 'active')
       .is('deleted_at', null)
       .order('name');
 
@@ -214,18 +238,21 @@ export class OrganizationRepository {
 
   async findTeamsForEmployee(employeeId: string): Promise<Team[]> {
     const database = this.supabaseClient.getV2Client();
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
     const resolvedEmployeeId = await this.resolveEmployeeId(employeeId);
     if (!resolvedEmployeeId) return [];
     const [
       { data: memberships, error: membershipError },
       { data: projectMemberships, error: projectMembershipError },
+      coverageTeamIds,
     ] = await Promise.all([
       database
         .from('team_memberships')
-        .select('team_id,roles(code)')
+        .select('team_id')
         .eq('employee_id', resolvedEmployeeId)
         .eq('is_active', true)
+        .lte('started_at', today)
         .is('ended_at', null),
       database
         .from('team_project_memberships')
@@ -234,6 +261,7 @@ export class OrganizationRepository {
         .eq('is_active', true)
         .lte('started_at', today)
         .or(`ended_at.is.null,ended_at.gte.${today}`),
+      this.findCoverageTeamIds(resolvedEmployeeId, panamaDate(now)),
     ]);
     if (membershipError)
       this.throwDatabaseError('team memberships', membershipError);
@@ -260,10 +288,9 @@ export class OrganizationRepository {
     }
     const teamIds = [
       ...new Set([
-        ...(memberships ?? [])
-          .filter((row) => this.isRegularTeamMembership(row))
-          .map((row) => row.team_id),
+        ...(memberships ?? []).map((row) => row.team_id),
         ...projectTeamIds,
+        ...coverageTeamIds,
       ]),
     ];
     if (!teamIds.length) return [];
@@ -271,6 +298,8 @@ export class OrganizationRepository {
       .from('teams')
       .select('*')
       .in('id', teamIds)
+      .neq('code', POOL_TEAM_CODE)
+      .eq('status', 'active')
       .is('deleted_at', null)
       .order('name');
     if (error) this.throwDatabaseError('teams', error);
@@ -279,19 +308,23 @@ export class OrganizationRepository {
 
   async isEmployeeInTeam(employeeId: string, teamId: string): Promise<boolean> {
     const database = this.supabaseClient.getV2Client();
-    const today = new Date().toISOString().slice(0, 10);
+    const now = new Date();
+    const today = now.toISOString().slice(0, 10);
     const resolvedEmployeeId = await this.resolveEmployeeId(employeeId);
     if (!resolvedEmployeeId) return false;
     const [
       { data: teamMemberships, error: teamError },
       { data: projectMemberships, error: projectError },
+      coverageTeamIds,
     ] = await Promise.all([
       database
         .from('team_memberships')
-        .select('employee_id,roles(code)')
+        .select('employee_id,teams!team_memberships_team_id_fkey!inner(code)')
+        .neq('teams.code', POOL_TEAM_CODE)
         .eq('employee_id', resolvedEmployeeId)
         .eq('team_id', teamId)
         .eq('is_active', true)
+        .lte('started_at', today)
         .is('ended_at', null)
         .limit(1),
       database
@@ -301,12 +334,12 @@ export class OrganizationRepository {
         .eq('is_active', true)
         .lte('started_at', today)
         .or(`ended_at.is.null,ended_at.gte.${today}`),
+      this.findCoverageTeamIds(resolvedEmployeeId, panamaDate(now), teamId),
     ]);
     if (teamError) this.throwDatabaseError('team memberships', teamError);
     if (projectError)
       this.throwDatabaseError('team project memberships', projectError);
-    if (teamMemberships?.some((row) => this.isRegularTeamMembership(row)))
-      return true;
+    if (teamMemberships?.length || coverageTeamIds.length) return true;
 
     const projectIds = (projectMemberships ?? []).map(
       (row) => row.team_project_id,
@@ -314,7 +347,10 @@ export class OrganizationRepository {
     if (!projectIds.length) return false;
     const { data: assignments, error: assignmentError } = await database
       .from('team_projects')
-      .select('id,projects!inner(status,deleted_at)')
+      .select(
+        'id,projects!team_projects_project_id_fkey!inner(status,deleted_at),teams!team_projects_team_id_fkey!inner(code)',
+      )
+      .neq('teams.code', POOL_TEAM_CODE)
       .is('ended_at', null)
       .not('projects.status', 'in', '(completed,cancelled)')
       .is('projects.deleted_at', null)
@@ -326,11 +362,26 @@ export class OrganizationRepository {
     return Boolean(assignments?.length);
   }
 
-  // Las filas directas de líderes son de ubicación; la designación vigente
-  // en team_project_memberships es la que concede acceso al equipo.
-  private isRegularTeamMembership(row: { roles: unknown }): boolean {
-    const role = row.roles as { code?: string } | null;
-    return !['ARCHITECT', 'SCRUM_MASTER'].includes(role?.code ?? '');
+  private async findCoverageTeamIds(
+    employeeId: string,
+    today: string,
+    teamId?: string,
+  ) {
+    const query = this.supabaseClient
+      .getV2Client()
+      .from('team_coverage_assignments')
+      .select('team_id,teams!inner(status,deleted_at,code)')
+      .eq('employee_id', employeeId)
+      .eq('teams.status', 'active')
+      .is('teams.deleted_at', null)
+      .neq('teams.code', POOL_TEAM_CODE)
+      .is('cancelled_at', null)
+      .lte('start_date', today)
+      .gte('end_date', today);
+    if (teamId) query.eq('team_id', teamId);
+    const { data, error } = await query;
+    if (error) this.throwDatabaseError('coberturas', error);
+    return (data ?? []).map((row) => row.team_id as string);
   }
 
   private async resolveEmployeeId(identifier: string): Promise<string | null> {
@@ -350,6 +401,23 @@ export class OrganizationRepository {
       : await query.eq('employee_code', identifier).maybeSingle();
     if (error) this.throwDatabaseError('employee', error);
     return data?.id ?? null;
+  }
+
+  async findActiveTeamMemberIds(teamId: string): Promise<string[]> {
+    const { data, error } = await this.supabaseClient
+      .getV2Client()
+      .from('team_memberships')
+      .select(
+        'employee_id,employees!team_memberships_employee_id_fkey!inner(id)',
+      )
+      .eq('team_id', teamId)
+      .eq('is_active', true)
+      .is('ended_at', null)
+      .lte('started_at', new Date().toISOString().slice(0, 10))
+      .eq('employees.status', 'active')
+      .is('employees.deleted_at', null);
+    if (error) this.throwDatabaseError('integrantes activos', error);
+    return [...new Set((data ?? []).map((row) => row.employee_id))];
   }
 
   async findEmployees(teamId?: string): Promise<EmployeeSummary[]> {
@@ -396,17 +464,61 @@ export class OrganizationRepository {
   }
 
   async findTeamLeaders(teamId: string): Promise<TeamLeaders> {
+    const { data, error } = await this.currentTeamLeaderRows().eq(
+      'team_projects.team_id',
+      teamId,
+    );
+    if (error) this.throwDatabaseError('líderes de equipo', error);
+    return this.mapTeamLeaders((data ?? []) as unknown as LeaderEmployeeRow[]);
+  }
+
+  async findLedTeams(employeeId: string): Promise<LedTeam[]> {
+    const { data, error } = await this.currentTeamLeaderRows()
+      .eq('employee_id', employeeId)
+      .eq('team_projects.teams.status', 'active')
+      .is('team_projects.teams.deleted_at', null)
+      .neq('team_projects.teams.code', POOL_TEAM_CODE);
+    if (error) this.throwDatabaseError('equipos liderados', error);
+
+    // La asignación de esta persona identifica candidatos. El desempate
+    // debe considerar también las asignaciones de otras personas.
+    const teams = [
+      ...new Map(
+        ((data ?? []) as unknown as TeamLeaderRow[]).map(
+          ({ team_projects }) => {
+            const { id, code, name } = team_projects.teams;
+            return [id, { id, code, name }] as const;
+          },
+        ),
+      ).values(),
+    ].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const results = await Promise.all(
+      teams.map(async (team): Promise<LedTeam[]> => {
+        const { architect, scrumMaster } = await this.findTeamLeaders(team.id);
+        return [
+          ...(architect?.id === employeeId
+            ? [{ ...team, role: 'ARCHITECT' as const }]
+            : []),
+          ...(scrumMaster?.id === employeeId
+            ? [{ ...team, role: 'SCRUM_MASTER' as const }]
+            : []),
+        ];
+      }),
+    );
+    return results.flat();
+  }
+
+  private currentTeamLeaderRows() {
     const today = new Date().toISOString().slice(0, 10);
-    const { data, error } = await this.supabaseClient
+    return this.supabaseClient
       .getV2Client()
       .from('team_project_memberships')
       .select(
-        'team_projects!inner(team_id,ended_at,projects!inner(status,deleted_at)),employees!inner(id,employee_code,full_name,email),roles!inner(code)',
+        'team_projects!team_project_memberships_team_project_id_fkey!inner(team_id,projects!team_projects_project_id_fkey!inner(status,deleted_at),teams!team_projects_team_id_fkey!inner(id,code,name,status,deleted_at)),employees!team_project_memberships_employee_id_fkey!inner(id,employee_code,full_name,email),roles!team_project_memberships_role_id_fkey!inner(code)',
       )
       .eq('is_active', true)
       .lte('started_at', today)
       .or(`ended_at.is.null,ended_at.gte.${today}`)
-      .eq('team_projects.team_id', teamId)
       .is('team_projects.ended_at', null)
       .not('team_projects.projects.status', 'in', '(completed,cancelled)')
       .is('team_projects.projects.deleted_at', null)
@@ -415,8 +527,6 @@ export class OrganizationRepository {
       .in('roles.code', ['ARCHITECT', 'SCRUM_MASTER'])
       .order('started_at', { ascending: false })
       .order('id');
-    if (error) this.throwDatabaseError('líderes de equipo', error);
-    return this.mapTeamLeaders((data ?? []) as unknown as LeaderEmployeeRow[]);
   }
 
   async hasActiveEmployeeRole(
@@ -427,16 +537,21 @@ export class OrganizationRepository {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from('employee_roles')
-      .select('employee_id,employees!inner(id)')
+      .select(
+        'employee_id,role_id,started_at,ended_at,is_primary,employees!inner(id)',
+      )
       .eq('employee_id', employeeId)
-      .eq('role_id', roleId)
       .lte('started_at', today)
       .or(`ended_at.is.null,ended_at.gte.${today}`)
       .eq('employees.status', 'active')
-      .is('employees.deleted_at', null)
-      .limit(1);
+      .is('employees.deleted_at', null);
     if (error) this.throwDatabaseError('rol vigente del empleado', error);
-    return (data ?? []).length > 0;
+    const assignments = data ?? [];
+    return assignments.some(
+      (assignment) =>
+        assignment.role_id === roleId &&
+        !hasRoleReplacement(assignment, assignments, today),
+    );
   }
 
   async findLeaderCandidates(): Promise<LeaderCandidates> {
@@ -445,20 +560,24 @@ export class OrganizationRepository {
       .getV2Client()
       .from('employee_roles')
       .select(
-        'employees!inner(id,employee_code,full_name,email),roles!inner(code)',
+        'employee_id,role_id,started_at,ended_at,is_primary,employees!inner(id,employee_code,full_name,email),roles!inner(code)',
       )
       .lte('started_at', today)
       .or(`ended_at.is.null,ended_at.gte.${today}`)
       .eq('employees.status', 'active')
-      .is('employees.deleted_at', null)
-      .in('roles.code', ['ARCHITECT', 'SCRUM_MASTER']);
+      .is('employees.deleted_at', null);
     if (error) this.throwDatabaseError('candidatos a líderes', error);
-    const rows = (data ?? []) as unknown as LeaderEmployeeRow[];
+    const rows = (data ?? []) as unknown as (LeaderEmployeeRow &
+      RoleAssignment)[];
     const candidates = (code: string) =>
       [
         ...new Map(
           rows
-            .filter((row) => row.roles.code === code)
+            .filter(
+              (row) =>
+                row.roles.code === code &&
+                !hasRoleReplacement(row, rows, today),
+            )
             .map((row) => [row.employees.id, this.mapEmployee(row.employees)]),
         ).values(),
       ].sort((a, b) => a.fullName.localeCompare(b.fullName));
@@ -473,16 +592,27 @@ export class OrganizationRepository {
     roleCode: string,
     employeeId: string | null,
     createdBy: string,
+    confirmation?: { expectedLeaderId: string | null },
   ): Promise<ReplaceTeamLeaderResult> {
     const { data, error } = await this.supabaseClient
       .getV2Client()
-      .rpc('replace_team_leader', {
-        p_team_id: teamId,
-        p_role_code: roleCode,
-        p_employee_id: employeeId,
-        p_created_by: createdBy,
-      });
-    if (error) this.throwMutationError('líder de equipo', error);
+      .rpc(
+        confirmation ? 'replace_confirmed_team_leader' : 'replace_team_leader',
+        {
+          p_team_id: teamId,
+          p_role_code: roleCode,
+          p_employee_id: employeeId,
+          p_created_by: createdBy,
+          ...(confirmation
+            ? { p_expected_leader_id: confirmation.expectedLeaderId }
+            : {}),
+        },
+      );
+    if (error) {
+      const leaderError = leaderExceptionFromSupabase(error);
+      if (leaderError) throw leaderError;
+      this.throwMutationError('líder de equipo', error);
+    }
     return data as ReplaceTeamLeaderResult;
   }
 
@@ -790,6 +920,10 @@ export class OrganizationRepository {
     resource: string,
     error: { code?: string; message?: string },
   ): never {
+    if (error.code === '40001') {
+      const conflict = teamExceptionFromSupabase(error);
+      if (conflict) throw conflict;
+    }
     if (error.code === 'P0001') {
       throw new BadRequestException(error.message);
     }

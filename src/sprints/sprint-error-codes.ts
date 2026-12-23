@@ -15,9 +15,40 @@ export const sprintErrorCodes = {
     status: 404,
     message: 'Iniciativa del sprint no encontrada',
   },
+  TEAM_INITIATIVE_NOT_FOUND: {
+    status: 404,
+    message: 'Iniciativa del equipo no encontrada',
+  },
+  INITIATIVE_ALREADY_COMPLETED: {
+    status: 409,
+    message: 'La iniciativa ya está completada',
+  },
+  INITIATIVE_NAME_TAKEN: {
+    status: 409,
+    message: 'Ya existe una iniciativa activa con ese nombre',
+  },
+  INITIATIVE_CHANGED: {
+    status: 409,
+    message: 'La iniciativa cambió. Recarga e inténtalo de nuevo.',
+  },
   SPRINT_COMPLETED: {
     status: 400,
     message: 'No se puede modificar un sprint completado',
+  },
+  SPRINT_NUMBER_TAKEN: { status: 409, message: undefined },
+  SPRINT_CHANGED: {
+    status: 409,
+    message: 'El sprint cambió; recarga e inténtalo de nuevo',
+  },
+  MEMBER_NOT_FOUND: {
+    status: 409,
+    message:
+      'La persona ya no pertenece al equipo para este sprint. Recarga los datos e inténtalo de nuevo.',
+  },
+  MEMBER_ON_VACATION: {
+    status: 409,
+    message:
+      'La persona está de vacaciones durante todo el sprint. Recarga los datos de la evaluación.',
   },
   SPRINT_NOT_WRITABLE: { status: 400, message: undefined },
   SPRINT_NOT_PLANNED: {
@@ -71,6 +102,17 @@ export const sprintErrorCodes = {
     status: 409,
     message:
       'La carga cambió desde la vista previa; genera la vista previa de nuevo',
+  },
+  EXTERNAL_REFERENCE_INVALID: { status: 400, message: undefined },
+  EXTERNAL_REFERENCE_CONFLICT: { status: 409, message: undefined },
+  ASSIGNEE_ON_VACATION: {
+    status: 409,
+    message: 'La persona está de vacaciones durante todo el sprint',
+  },
+  ASSIGNEE_NOT_IN_TEAM: {
+    status: 400,
+    message:
+      'El responsable debe ser integrante activo, líder vigente o cubrir al equipo durante el sprint',
   },
 } as const;
 

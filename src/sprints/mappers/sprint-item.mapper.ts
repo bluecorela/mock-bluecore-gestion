@@ -2,7 +2,10 @@ import { InternalServerErrorException } from '@nestjs/common';
 import type { SprintItemRecord } from '../interfaces/sprint-item.interface';
 import { calculateInitiativeStatus } from './initiative-status.mapper';
 
-export function mapSprintItem(row: unknown): SprintItemRecord {
+export function mapSprintItem(
+  row: unknown,
+  initiativeDate?: string,
+): SprintItemRecord {
   if (!row || typeof row !== 'object' || Array.isArray(row)) {
     throw new InternalServerErrorException(
       'Could not map an invalid sprint item',
@@ -28,6 +31,7 @@ export function mapSprintItem(row: unknown): SprintItemRecord {
       String(values.plannedEndDate),
       Number(values.progressPercentage ?? 0),
       values.status,
+      initiativeDate,
     );
   }
 

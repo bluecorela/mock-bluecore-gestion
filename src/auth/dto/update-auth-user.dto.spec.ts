@@ -34,3 +34,36 @@ describe.each([UpdateAuthUserDto, CreateAuthUserDto, CreatePersonnelDto])(
     });
   },
 );
+
+describe('Designación en PATCH /auth/users/:id', () => {
+  const teamId = '11111111-1111-4111-8111-111111111111';
+
+  it.each([null, teamId])(
+    'acepta expectedLeaderId=%s',
+    async (expectedLeaderId) => {
+      expect(
+        await validate(
+          plainToInstance(UpdateAuthUserDto, {
+            role: 'Scrum Master',
+            designate: { teamId, replace: false, expectedLeaderId },
+          }),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([
+    null,
+    [],
+    { teamId, replace: false },
+    { teamId, expectedLeaderId: null },
+    { teamId, replace: 'true', expectedLeaderId: null },
+    { teamId: 'equipo', replace: false, expectedLeaderId: null },
+    { teamId, replace: true, expectedLeaderId: 'líder' },
+  ])('rechaza la designación inválida %j', async (designate) => {
+    const errors = await validate(
+      plainToInstance(UpdateAuthUserDto, { designate }),
+    );
+    expect(errors.map((error) => error.property)).toContain('designate');
+  });
+});

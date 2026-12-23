@@ -23,6 +23,7 @@ import { CurrentUser } from '../../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 import { Roles } from '../../auth/roles.decorator';
 import { RolesGuard } from '../../auth/roles.guard';
+import { canReadCoverageWarnings } from '../../coverages/coverage-reads';
 import { OrganizationService } from '../../organization/services/organization.service';
 import {
   CreateSprintDto,
@@ -35,10 +36,12 @@ import {
 } from '../dto/sprint-query.dto';
 import { SprintsService } from '../services/sprints.service';
 
+const sprintRoles = ['Admin', 'Scrum Master', 'Arquitecto'];
+
 @ApiTags('Sprints')
 @ApiBearerAuth()
 @UseGuards(AuthGuard, RolesGuard)
-@Roles('Admin', 'Scrum Master', 'Arquitecto')
+@Roles(...sprintRoles)
 @Controller('v2/teams/:teamId/sprints')
 export class SprintsController {
   constructor(
@@ -47,6 +50,7 @@ export class SprintsController {
   ) {}
 
   @Get()
+  @Roles()
   @ApiOperation({ summary: 'List a team’s sprints' })
   @ApiQuery({ name: 'status', required: false, example: 'in_progress' })
   async findByTeam(
@@ -54,6 +58,10 @@ export class SprintsController {
     @Query() query: SprintListQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    if (!user.role || !sprintRoles.includes(user.role))
+      await this.organizationService.assertTeamLeader(teamId, user, [
+        'ARCHITECT',
+      ]);
     await this.organizationService.assertTeamAccess(teamId, user);
     return this.service.findByTeam(teamId, query.status);
   }
@@ -74,14 +82,12 @@ export class SprintsController {
     @Query() query: SprintInitialContextQueryDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.organizationService.assertTeamAccess(teamId, user);
-    return this.service.initialContext(teamId, query.today);
+    return this.service.initialContext(teamId, user, query.today);
   }
 
   @Post('preview')
   @HttpCode(200)
   @UseGuards(RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Vista previa de un sprint con historias' })
   async preview(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
@@ -102,8 +108,13 @@ export class SprintsController {
     @Param('sprintId', new ParseUUIDPipe()) sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.organizationService.assertTeamAccess(teamId, user);
-    return this.service.dashboard(teamId, sprintId);
+    const { leaders } = await this.organizationService.assertTeamAccess(
+      teamId,
+      user,
+    );
+    return this.service.dashboard(teamId, sprintId, {
+      includeCoverageDetails: canReadCoverageWarnings(user, leaders),
+    });
   }
 
   @Get(':sprintId/closure-summary')
@@ -122,7 +133,6 @@ export class SprintsController {
 
   @Post()
   @UseGuards(RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Configure a planned sprint' })
   async create(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
@@ -155,7 +165,9 @@ export class SprintsController {
   @Patch(':sprintId')
   @UseGuards(RolesGuard)
   @Roles('Admin', 'Scrum Master', 'Arquitecto')
-  @ApiOperation({ summary: 'Update a planned sprint configuration' })
+  @ApiOperation({
+    summary: 'Actualiza la configuración o el número del sprint',
+  })
   async update(
     @Param('teamId', new ParseUUIDPipe()) teamId: string,
     @Param('sprintId', new ParseUUIDPipe()) sprintId: string,
@@ -166,7 +178,7 @@ export class SprintsController {
       'ARCHITECT',
       'SCRUM_MASTER',
     ]);
-    return this.service.update(teamId, sprintId, input);
+    return this.service.update(teamId, sprintId, input, user);
   }
 
   @Post(':sprintId/start')

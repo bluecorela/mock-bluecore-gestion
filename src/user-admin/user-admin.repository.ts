@@ -1,3 +1,4 @@
+import { panamaDate } from '../coverages/panama-date';
 import {
   BadRequestException,
   Injectable,
@@ -6,7 +7,12 @@ import {
 import { SupabaseClient } from '../supabase/supabase.client';
 import { OrganizationRepository } from '../organization/repositories/organization.repository';
 import type { EmployeeSummary } from '../organization/interfaces/organization.interface';
-import { normalizeEmail } from './user-admin.planner';
+import { normalizeEmail } from '../organization/person-resolver';
+import {
+  hasRoleReplacement,
+  type RoleAssignment,
+} from '../organization/role-assignments';
+import { roleNames } from '../organization/role-names';
 import type {
   Person,
   PlanContext,
@@ -20,8 +26,7 @@ interface EmployeeRow {
   email: string;
   status?: string;
 }
-interface RoleRow {
-  employee_id: string;
+interface RoleRow extends RoleAssignment {
   roles: { code: string; name: string };
 }
 interface MembershipRow {
@@ -29,30 +34,12 @@ interface MembershipRow {
   team_id: string;
   teams: { id: string; name: string };
 }
-interface AbsenceRow {
-  employee_id: string;
-}
-interface EventRow {
-  employee_id: string;
-  event_type: string;
-  from_team_id: string | null;
-  to_team_id: string | null;
-}
 interface TeamRow {
   id: string;
   code: string;
   name: string;
   status: string;
 }
-const roleNames: Record<string, string> = {
-  ADMIN: 'Admin',
-  ARCHITECT: 'Arquitecto',
-  SCRUM_MASTER: 'Scrum Master',
-  SOFTWARE_ENGINEER: 'Ingeniero de Software',
-  QA_ENGINEER: 'Ingeniero de QA',
-  WELLBEING_CREATOR: 'Creador de Bienestar',
-  INTERN: 'Pasante',
-};
 
 @Injectable()
 export class UserAdminRepository {
@@ -63,7 +50,7 @@ export class UserAdminRepository {
 
   async consumeConfirmation(
     id: string,
-    operation: UserAdminOperation,
+    operation: UserAdminOperation | 'team_create' | 'team_edit',
     employeeId: string | null,
   ): Promise<void> {
     const { error } = await this.supabaseClient
@@ -83,6 +70,8 @@ export class UserAdminRepository {
   async loadContext(input: {
     emails: string[];
     teamIds: string[];
+    forRoleChange?: boolean;
+    forTeamPlan?: boolean;
   }): Promise<PlanContext> {
     const emails = [...new Set(input.emails.map(normalizeEmail))];
     const teamIds = [...new Set(input.teamIds)];
@@ -110,8 +99,50 @@ export class UserAdminRepository {
     const employees = employeeGroups
       .flat()
       .filter((row) => emails.includes(normalizeEmail(row.email)));
-    const { persons } = await this.loadPeople(employees);
+    const { persons } = await this.loadPeople(
+      employees,
+      true,
+      input.forRoleChange || input.forTeamPlan,
+    );
     const peopleById = new Map(persons.map((person) => [person.id, person]));
+    if (
+      !input.forRoleChange &&
+      persons.length &&
+      (teamIds.length || input.forTeamPlan)
+    ) {
+      type ActiveStory = {
+        code: string;
+        assigned_employee_id: string;
+        sprints: { team_id: string };
+      };
+      // Paginar para no ocultar historias al alcanzar el límite de PostgREST.
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const stories = this.rows<ActiveStory>(
+          await database
+            .from('sprint_user_stories')
+            .select(
+              'code,assigned_employee_id,sprints!sprint_user_stories_sprint_id_fkey!inner(team_id)',
+            )
+            .in('assigned_employee_id', [...peopleById.keys()])
+            .in('sprints.status', ['planned', 'in_progress'])
+            .not('status', 'in', '(completed,cancelled)')
+            .order('code')
+            .order('id')
+            .range(offset, offset + pageSize - 1),
+          'historias activas',
+        );
+        for (const story of stories) {
+          const person = peopleById.get(story.assigned_employee_id);
+          if (!person) continue;
+          const byTeam = (person.activeStoriesByTeam ??= new Map());
+          const codes = byTeam.get(story.sprints.team_id) ?? [];
+          codes.push(story.code);
+          byTeam.set(story.sprints.team_id, codes);
+        }
+        if (stories.length < pageSize) break;
+      }
+    }
     const ambiguousEmails = new Set<string>();
     for (const person of peopleById.values()) {
       if (people.has(person.email)) ambiguousEmails.add(person.email);
@@ -131,9 +162,11 @@ export class UserAdminRepository {
           .is('deleted_at', null),
         database
           .from('team_projects')
-          .select('team_id')
+          .select('team_id,projects!inner(status,deleted_at)')
           .in('team_id', teamIds)
-          .is('ended_at', null),
+          .is('ended_at', null)
+          .not('projects.status', 'in', '(completed,cancelled)')
+          .is('projects.deleted_at', null),
       ]);
       const teamRows = this.rows<TeamRow>(teamResult, 'equipos');
       const openTeams = new Set(
@@ -182,11 +215,6 @@ export class UserAdminRepository {
     return { people, teams, ambiguousEmails };
   }
 
-  async findCurrentScrumMasterId(teamId: string): Promise<string | null> {
-    const leaders = await this.organizationRepository.findTeamLeaders(teamId);
-    return leaders.scrumMaster?.id ?? null;
-  }
-
   async findUsers(q: {
     texto?: string;
     equipo_id?: string;
@@ -222,6 +250,7 @@ export class UserAdminRepository {
       await database
         .from('teams')
         .select('id,code,name,status')
+        .eq('status', 'active')
         .is('deleted_at', null),
       'equipos',
     );
@@ -250,31 +279,37 @@ export class UserAdminRepository {
     }));
   }
 
-  async loadLeaderPerson(leader: EmployeeSummary): Promise<Person> {
-    const { persons } = await this.loadPeople(
-      [{ id: leader.id, full_name: leader.fullName, email: leader.email }],
-      false,
-    );
-    return persons[0];
-  }
-
-  private async loadPeople(employees: EmployeeRow[], withMovements = true) {
+  private async loadPeople(
+    employees: EmployeeRow[],
+    withMovements = true,
+    forRoleChange = false,
+  ) {
     if (!employees.length)
       return { persons: [] as Person[], memberships: [] as MembershipRow[] };
     const ids = [...new Set(employees.map((row) => row.id))];
     const database = this.supabaseClient.getV2Client();
     const today = new Date().toISOString().slice(0, 10);
+    const roleQuery = database
+      .from('employee_roles')
+      .select(
+        'employee_id,role_id,started_at,ended_at,is_primary,roles!inner(code,name)',
+      )
+      .in('employee_id', ids)
+      .order('is_primary', { ascending: false })
+      .order('started_at', { ascending: false });
     const [roleResult, membershipResult] = await Promise.all([
-      database
-        .from('employee_roles')
-        .select('employee_id,roles!inner(code,name)')
-        .in('employee_id', ids)
-        .lte('started_at', today)
-        .or(`ended_at.is.null,ended_at.gte.${today}`)
-        .order('is_primary', { ascending: false }),
+      forRoleChange
+        ? roleQuery.or(
+            `ended_at.is.null,and(started_at.lte.${today},ended_at.gte.${today})`,
+          )
+        : roleQuery
+            .lte('started_at', today)
+            .or(`ended_at.is.null,ended_at.gte.${today}`),
       database
         .from('team_memberships')
         .select('employee_id,team_id,teams!inner(id,name)')
+        .eq('teams.status', 'active')
+        .is('teams.deleted_at', null)
         .in('employee_id', ids)
         .eq('is_active', true)
         .order('started_at', { ascending: false }),
@@ -284,32 +319,47 @@ export class UserAdminRepository {
       membershipResult,
       'membresías',
     );
-    let absences: AbsenceRow[] = [];
-    let events: EventRow[] = [];
+    const unavailable = new Set<string>();
     if (withMovements) {
-      const [absenceResult, eventResult] = await Promise.all([
+      const panama = panamaDate();
+      const [current, future, coverages] = await Promise.all([
+        database
+          .from('current_absences')
+          .select('employee_id')
+          .in('employee_id', ids),
         database
           .from('employee_absences')
           .select('employee_id')
           .in('employee_id', ids)
-          .eq('status', 'active'),
+          .in('status', ['planned', 'active'])
+          .gt('start_date', panama)
+          .not('end_date', 'is', null),
         database
-          .from('team_rotation_events')
-          .select('employee_id,event_type,from_team_id,to_team_id')
+          .from('team_coverage_assignments')
+          .select('employee_id')
           .in('employee_id', ids)
-          .in('event_type', ['assignment', 'unassignment'])
-          .lte('effective_at', new Date().toISOString())
-          .order('effective_at', { ascending: false })
-          .order('id', { ascending: false }),
+          .is('cancelled_at', null)
+          .gte('end_date', panama),
       ]);
-      absences = this.rows<AbsenceRow>(absenceResult, 'ausencias');
-      events = this.rows<EventRow>(eventResult, 'coberturas');
+      for (const result of [current, future, coverages]) {
+        for (const row of this.rows<{ employee_id: string }>(
+          result,
+          'ausencias y coberturas',
+        ))
+          unavailable.add(row.employee_id);
+      }
     }
     const persons: Person[] = employees.map((employee) => {
-      const employeeRoles = roles
-        .filter((row) => row.employee_id === employee.id)
-        .map((row) => row.roles);
-      const primary = employeeRoles[0];
+      const assignments = roles.filter(
+        (row) => row.employee_id === employee.id,
+      );
+      const employeeRoles = assignments.filter(
+        (row) => !forRoleChange || row.started_at <= today,
+      );
+      const primary = employeeRoles[0]?.roles;
+      const openRole = forRoleChange
+        ? assignments.find((row) => row.ended_at === null)?.roles
+        : undefined;
       const teamIds = [
         ...new Set(
           memberships
@@ -317,29 +367,33 @@ export class UserAdminRepository {
             .map((row) => row.team_id),
         ),
       ];
-      const latestByTeam = new Map<string, string>();
-      for (const event of events.filter(
-        (row) => row.employee_id === employee.id,
-      )) {
-        const teamId =
-          event.event_type === 'assignment'
-            ? event.to_team_id
-            : event.from_team_id;
-        if (teamId && !latestByTeam.has(teamId))
-          latestByTeam.set(teamId, event.event_type);
-      }
       return {
         id: employee.id,
         name: employee.full_name,
         email: normalizeEmail(employee.email),
         role: primary ? (roleNames[primary.code] ?? primary.name) : null,
-        activeRoleCodes: [...new Set(employeeRoles.map((role) => role.code))],
+        ...(forRoleChange
+          ? {
+              roleForChange: openRole
+                ? (roleNames[openRole.code] ?? openRole.name)
+                : null,
+            }
+          : {}),
+        activeRoleCodes: [
+          ...new Set(
+            employeeRoles
+              .filter(
+                (assignment) =>
+                  assignment.roles.code === 'ADMIN' ||
+                  !hasRoleReplacement(assignment, employeeRoles, today),
+              )
+              .map((assignment) => assignment.roles.code),
+          ),
+        ],
         teamIds,
         authOnly: false,
         inactive: employee.status !== undefined && employee.status !== 'active',
-        onVacationOrCovering:
-          absences.some((row) => row.employee_id === employee.id) ||
-          teamIds.some((id) => latestByTeam.get(id) === 'assignment'),
+        onVacationOrCovering: unavailable.has(employee.id),
       };
     });
     return { persons, memberships };

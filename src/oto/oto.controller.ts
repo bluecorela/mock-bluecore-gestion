@@ -17,8 +17,6 @@ import {
 } from '@nestjs/swagger';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
-import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { SupabaseDataService } from '../supabase/supabase-data.service';
@@ -48,13 +46,11 @@ export class OtoController {
     summary:
       'Obtener equipos e historial One to One para revisión administrativa',
   })
-  getAdminOverview() {
-    return this.otoService.getAdminOverview();
+  getAdminOverview(@CurrentUser() user: AuthenticatedUser) {
+    return this.otoService.getAdminOverview(user);
   }
 
   @Get('context/:teamId')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({
     summary: 'Obtener contexto consolidado para evaluación One to One',
   })
@@ -63,8 +59,10 @@ export class OtoController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     if (!teamId) throw new BadRequestException('El equipoId es obligatorio');
-    await this.dataService.assertLegacyTeamAccess(teamId, user);
-    return this.otoService.getContext(teamId);
+    await this.dataService.assertLegacyTeamAccess(teamId, user, {
+      leader: ['ARCHITECT'],
+    });
+    return this.otoService.getContext(teamId, user);
   }
 
   @Post('seed')
@@ -79,21 +77,24 @@ export class OtoController {
   }
 
   @Post()
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Guardar una evaluación One to One' })
   @ApiResponse({ status: 201, description: 'Evaluación guardada' })
+  @ApiResponse({
+    status: 409,
+    description: 'El tipo de sesión cambió o el número ya está en uso',
+  })
   async save(
     @Body() data: CreateOtoEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.dataService.assertLegacyTeamAccess(data.teamId, user);
-    return this.otoService.save({ ...data, evaluatorName: user.name! });
+    await this.dataService.assertLegacyTeamAccess(data.teamId, user, {
+      leader: ['ARCHITECT'],
+      requireActive: true,
+    });
+    return this.otoService.save(data, user);
   }
 
   @Get('history/:teamId')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({
     summary: 'Obtener historial de evaluaciones One to One por equipo',
   })
@@ -102,7 +103,9 @@ export class OtoController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     if (!teamId) throw new BadRequestException('El equipoId es obligatorio');
-    await this.dataService.assertLegacyTeamAccess(teamId, user);
-    return this.otoService.getHistory(teamId);
+    await this.dataService.assertLegacyTeamAccess(teamId, user, {
+      leader: ['ARCHITECT'],
+    });
+    return this.otoService.getHistory(teamId, user);
   }
 }

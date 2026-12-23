@@ -6,7 +6,6 @@ import { StoryLoadService } from './story-load.service';
 import { StoryLoadRepository } from './story-load.repository';
 import { LoadConfirmationService } from './load-confirmation.service';
 import { SprintsRepository } from '../repositories/sprints.repository';
-import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import { OrganizationService } from '../../organization/services/organization.service';
 import { AuthenticatedUser } from '../../auth/interfaces/auth-user.interface';
 const user = {
@@ -18,9 +17,35 @@ describe('StoryLoadService', () => {
   let service: StoryLoadService;
   let tokens: LoadConfirmationService;
   const sprint = { findById: jest.fn(), createWithStoryLoad: jest.fn() };
-  const items = { findAll: jest.fn() };
-  const repo = { findStoriesByCodes: jest.fn(), apply: jest.fn() };
-  const org = { findEmployees: jest.fn(), findTeamLeaders: jest.fn() };
+  const repo = {
+    findStoriesByCodes: jest.fn(),
+    findStoriesByReferences: jest.fn(),
+    findAssigneeMembers: jest.fn(),
+    findAssigneeDirectory: jest.fn(),
+    apply: jest.fn(),
+  };
+  const leaders = [
+    { id: 'a', name: 'Architect', email: 'arch@b.com' },
+    { id: 'sm', name: 'Scrum Master', email: 'sm@b.com' },
+  ];
+  const org = { findTeamLeaders: jest.fn() };
+  const existingStory = (values: Record<string, unknown> = {}) => ({
+    id: 'old',
+    code: 'HU-7',
+    status: 'planned',
+    name: 'Historia',
+    story_points: 3,
+    description: null,
+    estimated_work_days: null,
+    assigned_employee_id: null,
+    sprint_id: 's',
+    sprints: { name: 'Sprint-1', team_id: 't', status: 'planned' },
+    ...values,
+  });
+  const stale = {
+    status: 409,
+    response: { code: 'LOAD_PREVIEW_CHANGED' },
+  };
   beforeEach(async () => {
     jest.resetAllMocks();
     sprint.findById.mockResolvedValue({
@@ -28,9 +53,10 @@ describe('StoryLoadService', () => {
       name: 'Sprint-1',
       status: 'planned',
     });
-    items.findAll.mockResolvedValue([]);
     repo.findStoriesByCodes.mockResolvedValue([]);
-    org.findEmployees.mockResolvedValue([]);
+    repo.findStoriesByReferences.mockResolvedValue([]);
+    repo.findAssigneeMembers.mockResolvedValue(leaders);
+    repo.findAssigneeDirectory.mockResolvedValue([]);
     org.findTeamLeaders.mockResolvedValue({
       architect: { id: 'a', email: 'arch@b.com' },
       scrumMaster: { id: 'sm', email: 'sm@b.com' },
@@ -48,7 +74,6 @@ describe('StoryLoadService', () => {
           useValue: { get: () => 'test-secret-abcdefghijklmnopqrstuvwxyz' },
         },
         { provide: SprintsRepository, useValue: sprint },
-        { provide: SprintItemsRepository, useValue: items },
         { provide: StoryLoadRepository, useValue: repo },
         { provide: OrganizationService, useValue: org },
       ],
@@ -57,6 +82,7 @@ describe('StoryLoadService', () => {
     tokens = module.get(LoadConfirmationService);
   });
   const config = {
+    displayNumber: 24,
     projectId: 'p',
     startDate: '2026-11-01',
     endDate: '2026-11-10',
@@ -73,20 +99,31 @@ describe('StoryLoadService', () => {
     const preview = await service.previewNewSprint('t', user, config, input);
     expect(issue).toHaveBeenCalledWith({
       operation: 'sprint_create',
+      displayNumber: 24,
       target: 't',
       employeeId: '11111111-1111-4111-8111-111111111111',
       content: {
         sprint: {
+          displayNumber: 24,
           projectId: 'p',
           startDate: '2026-11-01',
           endDate: '2026-11-10',
           objective: 'Objetivo',
           committedPoints: 0,
-          architectId: 'a',
         },
         stories: [{ ...dto.stories[0], assigneeEmail: 'arch@b.com' }],
-        assignees: { 'arch@b.com': 'a' },
-        targets: [null],
+      },
+      plan: {
+        architectId: 'a',
+        scrumMasterId: null,
+        stories: expect.objectContaining({
+          creates: [
+            expect.objectContaining({
+              storyId: null,
+              assignee: expect.objectContaining({ id: 'a' }),
+            }),
+          ],
+        }),
       },
     });
     await service.applyNewSprint(
@@ -98,7 +135,7 @@ describe('StoryLoadService', () => {
     );
     expect(sprint.createWithStoryLoad).toHaveBeenCalledWith(
       't',
-      { project_id: 'p' },
+      { project_id: 'p', display_number: 24 },
       [
         {
           name: 'Historia',
@@ -125,9 +162,13 @@ describe('StoryLoadService', () => {
     }).compile();
     const loads = module.get(StoryLoadRepository);
     const sprints = module.get(SprintsRepository);
-    repo.apply.mockImplementation(loads.apply.bind(loads));
+    repo.apply.mockImplementation(
+      (...args: Parameters<StoryLoadRepository['apply']>) =>
+        loads.apply(...args),
+    );
     sprint.createWithStoryLoad.mockImplementation(
-      sprints.createWithStoryLoad.bind(sprints),
+      (...args: Parameters<SprintsRepository['createWithStoryLoad']>) =>
+        sprints.createWithStoryLoad(...args),
     );
     const preview = await service.preview('t', 's', user, dto);
     await service.apply('t', 's', user, {
@@ -158,24 +199,24 @@ describe('StoryLoadService', () => {
     }
     expect(user.personnelId).not.toBe(user.employeeId);
   });
-  it.each([
-    ['t', 'HU-7 pertenece al Sprint-4'],
-    ['other', 'HU-7 pertenece a otro equipo'],
-  ])('rechaza código existente de equipo %s', async (teamId, message) => {
-    repo.findStoriesByCodes.mockResolvedValue([
-      {
-        id: 'x',
-        code: 'HU-7',
-        sprint_id: 's',
-        sprints: { name: 'Sprint-4', team_id: teamId },
-      },
-    ]);
-    const result = await service.previewNewSprint('t', user, config, {
-      stories: [{ ...dto.stories[0], code: 'HU-7' }],
-    });
-    expect(result.errors).toEqual([{ row: 1, code: 'HU-7', message }]);
-    expect(result.confirmationToken).toBeNull();
-  });
+  it.each([false, true])(
+    'rechaza códigos en sprint nuevo, existan o no (%s)',
+    async (exists) => {
+      if (exists) repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
+      const result = await service.previewNewSprint('t', user, config, {
+        stories: [{ ...dto.stories[0], code: 'HU-7' }],
+      });
+      expect(result.errors).toContainEqual(
+        expect.objectContaining({
+          row: 1,
+          code: 'HU-7',
+          message:
+            'Al crear un sprint, envía la referencia externa en lugar del código',
+        }),
+      );
+      expect(result.confirmationToken).toBeNull();
+    },
+  );
   it('rechaza contenido cambiado sin RPC', async () => {
     const preview = await service.previewNewSprint('t', user, config, dto);
     await expect(
@@ -189,16 +230,60 @@ describe('StoryLoadService', () => {
     ).rejects.toThrow('La confirmación no es válida');
     expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
   });
-  it('replanifica antes de crear y rechaza error de fila sin RPC', async () => {
-    const input = { stories: [{ ...dto.stories[0], code: 'HU-7' }] };
+  it('usa la N firmada aunque la confirmación omita el número y rechaza cambiarla', async () => {
+    const signed = { ...config, displayNumber: 26 };
+    const preview = await service.previewNewSprint('t', user, signed, dto);
+    const confirmation = {
+      ...dto,
+      confirmationToken: preview.confirmationToken!,
+    };
+
+    await expect(
+      service.applyNewSprint(
+        't',
+        user,
+        { ...config, displayNumber: 27 },
+        {},
+        confirmation,
+      ),
+    ).rejects.toThrow('La confirmación no es válida');
+    expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
+
+    const conflict = new ConflictException(
+      'Ya existe Sprint-26 en este equipo',
+    );
+    sprint.createWithStoryLoad.mockRejectedValueOnce(conflict);
+    await expect(
+      service.applyNewSprint(
+        't',
+        user,
+        { ...config, displayNumber: undefined },
+        {},
+        confirmation,
+      ),
+    ).rejects.toBe(conflict);
+    expect(sprint.createWithStoryLoad).toHaveBeenCalledWith(
+      't',
+      { display_number: 26 },
+      expect.any(Array),
+      expect.any(String),
+      user.employeeId,
+    );
+  });
+
+  it('rechaza crear si la referencia aparece después de la vista previa', async () => {
+    const input = {
+      stories: [
+        {
+          ...dto.stories[0],
+          externalSource: 'azure' as const,
+          externalKey: 'HU-7',
+        },
+      ],
+    };
     const preview = await service.previewNewSprint('t', user, config, input);
-    repo.findStoriesByCodes.mockResolvedValue([
-      {
-        id: 'x',
-        code: 'HU-7',
-        sprint_id: 's',
-        sprints: { name: 'Sprint-4', team_id: 't' },
-      },
+    repo.findStoriesByReferences.mockResolvedValue([
+      existingStory({ external_source: 'azure', external_key: 'HU-7' }),
     ]);
     await expect(
       service.applyNewSprint(
@@ -208,13 +293,26 @@ describe('StoryLoadService', () => {
         {},
         { ...input, confirmationToken: preview.confirmationToken! },
       ),
-    ).rejects.toThrow('Fila 1: HU-7 pertenece al Sprint-4');
+    ).rejects.toMatchObject(stale);
     expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
   });
   it('issues a token for only codeless rows and omits dbRow', async () => {
     const preview = await service.preview('t', 's', user, dto);
     expect(preview.confirmationToken).toEqual(expect.any(String));
-    expect(preview.creates).toEqual([{ row: 1, code: null, name: 'Historia' }]);
+    expect(preview.creates).toMatchObject([
+      {
+        row: 1,
+        code: null,
+        name: 'Historia',
+        storyPoints: 3,
+        estimatedWorkDays: null,
+        assignee: null,
+        status: 'planned',
+        externalSource: null,
+        externalKey: null,
+      },
+    ]);
+    expect(preview.creates[0]).not.toHaveProperty('dbRow');
     expect(repo.findStoriesByCodes).not.toHaveBeenCalled();
   });
   it.each(['arch@b.com', 'sm@b.com'])(
@@ -229,13 +327,18 @@ describe('StoryLoadService', () => {
       ).toEqual([]);
     },
   );
-  it('returns null tokens with row errors', async () => {
+  it('returns null tokens when every row is blocked', async () => {
     const issue = jest.spyOn(tokens, 'issue');
     expect(
       await service.preview('t', 's', user, {
         stories: [{ ...dto.stories[0], assigneeEmail: 'x@y.com' }],
       }),
-    ).toMatchObject({ confirmationToken: null, expiresAt: null });
+    ).toMatchObject({
+      blocked: [{ row: 1 }],
+      errors: [],
+      confirmationToken: null,
+      expiresAt: null,
+    });
     expect(issue).not.toHaveBeenCalled();
   });
   it.each(['completed', 'cancelled'])(
@@ -295,24 +398,24 @@ describe('StoryLoadService', () => {
     );
     expect(repo.apply).not.toHaveBeenCalled();
   });
-  it('rejects reassigned emails with 400 before RPC', async () => {
+  it('rejects reassigned emails with 409 before RPC', async () => {
     const input = {
       stories: [{ ...dto.stories[0], assigneeEmail: ' A@X.COM ' }],
     };
-    org.findEmployees.mockResolvedValue([{ id: 'first', email: 'a@x.com' }]);
+    repo.findAssigneeMembers.mockResolvedValue([
+      { id: 'first', email: 'a@x.com' },
+    ]);
     const preview = await service.preview('t', 's', user, input);
     expect(preview.confirmationToken).toEqual(expect.any(String));
-    org.findEmployees.mockResolvedValue([{ id: 'second', email: 'a@x.com' }]);
+    repo.findAssigneeMembers.mockResolvedValue([
+      { id: 'second', email: 'a@x.com' },
+    ]);
     await expect(
       service.apply('t', 's', user, {
         ...input,
         confirmationToken: preview.confirmationToken!,
       }),
-    ).rejects.toMatchObject({
-      status: 400,
-      message:
-        'La confirmación no es válida o venció; genera la vista previa de nuevo',
-    });
+    ).rejects.toMatchObject(stale);
     expect(repo.apply).not.toHaveBeenCalled();
   });
   it('signs only used assignees and accepts reordered context', async () => {
@@ -322,7 +425,8 @@ describe('StoryLoadService', () => {
         { ...dto.stories[0], assigneeEmail: 'sm@b.com' },
       ],
     };
-    org.findEmployees.mockResolvedValue([
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
       { id: 'first', email: 'a@x.com' },
       { id: 'unused', email: 'unused@x.com' },
     ]);
@@ -335,12 +439,26 @@ describe('StoryLoadService', () => {
             { ...dto.stories[0], assigneeEmail: 'a@x.com' },
             { ...dto.stories[0], assigneeEmail: 'sm@b.com' },
           ],
-          assignees: { 'a@x.com': 'first', 'sm@b.com': 'sm' },
-          targets: [null, null],
+          teamId: 't',
         },
+        plan: expect.objectContaining({
+          creates: [
+            expect.objectContaining({
+              row: 1,
+              assignee: expect.objectContaining({ id: 'first' }),
+            }),
+            expect.objectContaining({
+              row: 2,
+              assignee: expect.objectContaining({ id: 'sm' }),
+            }),
+          ],
+        }),
       }),
     );
-    org.findEmployees.mockResolvedValue([{ id: 'first', email: 'a@x.com' }]);
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
+      { id: 'first', email: 'a@x.com' },
+    ]);
     await service.apply('t', 's', user, {
       ...input,
       confirmationToken: preview.confirmationToken!,
@@ -354,24 +472,23 @@ describe('StoryLoadService', () => {
     [null, null],
     ['outside', 'Fuera del equipo'],
   ])('shows current assignee %s as %s', async (assignedEmployeeId, from) => {
-    org.findEmployees.mockResolvedValue([
-      { id: 'member', email: ' MEMBER@B.COM ' },
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
+      { id: 'member', email: 'member@b.com' },
     ]);
-    items.findAll.mockResolvedValue([
-      {
-        id: 'old',
-        code: 'HU-7',
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({
         status: 'in_progress',
-        name: 'Historia',
-        storyPoints: 3,
-        assignedEmployeeId,
-      },
+        assigned_employee_id: assignedEmployeeId,
+      }),
     ]);
-    org.findEmployees.mockResolvedValue([
-      { id: 'member', email: ' MEMBER@B.COM ' },
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
+      { id: 'member', email: 'member@b.com' },
       { id: 'new', email: 'new@b.com' },
     ]);
     const valid = await service.preview('t', 's', user, {
+      overwrite: true,
       stories: [
         { ...dto.stories[0], code: 'HU-7', assigneeEmail: ' NEW@B.COM ' },
       ],
@@ -399,32 +516,36 @@ describe('StoryLoadService', () => {
     );
   });
   it.each(['appears', 'disappears', 'is replaced'])(
-    'rejects changed target when HU-7 %s before apply without calling RPC',
+    'rejects changed target when reference HU-7 %s before apply',
     async (change) => {
-      const input = { stories: [{ ...dto.stories[0], code: ' HU-7 ' }] };
-      const existing = {
-        id: '11111111-1111-4111-8111-111111111111',
-        code: 'HU-7',
-        status: 'planned',
-        name: 'Historia',
-        storyPoints: 3,
+      const input = {
+        stories: [
+          {
+            ...dto.stories[0],
+            externalSource: 'azure' as const,
+            externalKey: ' hu-7 ',
+          },
+        ],
       };
-      items.findAll.mockResolvedValue(change === 'appears' ? [] : [existing]);
+      const existing = existingStory({
+        external_source: 'azure',
+        external_key: 'HU-7',
+      });
+      repo.findStoriesByReferences.mockResolvedValue(
+        change === 'appears' ? [] : [existing],
+      );
       const preview = await service.preview('t', 's', user, input);
       expect(preview.confirmationToken).toEqual(expect.any(String));
       expect(
         change === 'appears' ? preview.creates : preview.updates,
       ).toHaveLength(1);
-      items.findAll.mockResolvedValue(
+      repo.findStoriesByReferences.mockResolvedValue(
         change === 'disappears'
           ? []
           : [
               {
                 ...existing,
-                id:
-                  change === 'is replaced'
-                    ? '22222222-2222-4222-8222-222222222222'
-                    : existing.id,
+                id: change === 'is replaced' ? 'replacement' : existing.id,
               },
             ],
       );
@@ -433,29 +554,23 @@ describe('StoryLoadService', () => {
           ...input,
           confirmationToken: preview.confirmationToken!,
         }),
-      ).rejects.toMatchObject({
-        status: 400,
-        message:
-          'La confirmación no es válida o venció; genera la vista previa de nuevo',
-      });
+      ).rejects.toMatchObject(stale);
       expect(repo.apply).not.toHaveBeenCalled();
     },
   );
   it('signs aligned targets and sends expected_id for mixed creates and updates', async () => {
     const existingId = '11111111-1111-4111-8111-111111111111';
-    items.findAll.mockResolvedValue([
-      {
-        id: existingId,
-        code: 'HU-7',
-        status: 'planned',
-        name: 'Historia',
-        storyPoints: 3,
-      },
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ id: existingId }),
     ]);
     const input = {
       stories: [
         { ...dto.stories[0], code: ' hu-7 ' },
-        { ...dto.stories[0], code: 'HU-8' },
+        {
+          ...dto.stories[0],
+          externalSource: 'azure' as const,
+          externalKey: ' hu-8 ',
+        },
         dto.stories[0],
       ],
     };
@@ -463,7 +578,13 @@ describe('StoryLoadService', () => {
     const preview = await service.preview('t', 's', user, input);
     expect(issue).toHaveBeenCalledWith(
       expect.objectContaining({
-        content: expect.objectContaining({ targets: [existingId, null, null] }),
+        plan: expect.objectContaining({
+          updates: [expect.objectContaining({ row: 1, storyId: existingId })],
+          creates: [
+            expect.objectContaining({ row: 2, storyId: null }),
+            expect.objectContaining({ row: 3, storyId: null }),
+          ],
+        }),
       }),
     );
     await service.apply('t', 's', user, {
@@ -480,64 +601,65 @@ describe('StoryLoadService', () => {
           story_points: 3,
           expected_id: existingId,
         },
-        { code: 'HU-8', name: 'Historia', story_points: 3, expected_id: null },
+        {
+          external_source: 'azure',
+          external_key: 'HU-8',
+          name: 'Historia',
+          story_points: 3,
+          expected_id: null,
+        },
         { name: 'Historia', story_points: 3, expected_id: null },
       ],
       expect.any(String),
       '11111111-1111-4111-8111-111111111111',
     );
   });
-  it('replans and rejects first error with row number', async () => {
+  it('rechaza la confirmación si la HU se mueve a otro sprint', async () => {
     const input = { stories: [{ ...dto.stories[0], code: 'HU-7' }] };
+    repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
     const preview = await service.preview('t', 's', user, input);
     repo.findStoriesByCodes.mockResolvedValue([
-      {
-        id: 'x',
-        code: 'HU-7',
+      existingStory({
         sprint_id: 'other',
         sprints: { name: 'Sprint-4', team_id: 't', status: 'planned' },
-      },
+      }),
     ]);
     await expect(
       service.apply('t', 's', user, {
         ...input,
         confirmationToken: preview.confirmationToken!,
       }),
-    ).rejects.toThrow('Fila 1: HU-7 pertenece al Sprint-4');
+    ).rejects.toMatchObject(stale);
     expect(repo.apply).not.toHaveBeenCalled();
   });
-  it('excludes destination matches and selects other sprints by name stably', async () => {
-    const match = (id: string, name: string) => ({
-      id,
-      code: 'HU-7',
-      sprint_id: id,
-      sprints: { name, team_id: 't', status: 'planned' },
-    });
+  it('muestra primero el sprint con el menor número visible si hay HU duplicadas', async () => {
     repo.findStoriesByCodes.mockResolvedValue([
-      match('s', 'Sprint-0'),
-      match('z', 'Sprint-9'),
-      match('a', 'Sprint-4'),
+      {
+        id: 'x',
+        code: 'HU-7',
+        sprint_id: 'ten',
+        sprints: { name: 'Sprint-10', team_id: 't' },
+      },
+      {
+        id: 'y',
+        code: 'HU-7',
+        sprint_id: 'two',
+        sprints: { name: 'Sprint-2', team_id: 't' },
+      },
     ]);
     const preview = await service.preview('t', 's', user, {
       stories: [{ ...dto.stories[0], code: 'HU-7' }],
     });
-    expect(preview.errors).toEqual([
-      { row: 1, code: 'HU-7', message: 'HU-7 pertenece al Sprint-4' },
-    ]);
-    expect(repo.findStoriesByCodes).toHaveBeenCalledWith(['HU-7']);
+    expect(preview.skipped[0].message).toBe('HU-7 pertenece al Sprint-2');
   });
+
   it('updates destination stories despite historical duplicates and exposes changed assignee emails', async () => {
-    items.findAll.mockResolvedValue([
-      {
-        id: 'old',
-        code: 'HU-7',
-        status: 'in_progress',
-        name: 'Historia',
-        storyPoints: '3',
-        assignedEmployeeId: 'old-person',
-      },
-    ]);
     repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({
+        status: 'in_progress',
+        story_points: '3',
+        assigned_employee_id: 'old-person',
+      }),
       {
         id: 'x',
         code: 'HU-7',
@@ -546,6 +668,7 @@ describe('StoryLoadService', () => {
       },
     ]);
     const preview = await service.preview('t', 's', user, {
+      overwrite: true,
       stories: [{ ...dto.stories[0], code: 'HU-7', assigneeEmail: 'sm@b.com' }],
     });
     expect(preview.errors).toEqual([]);
@@ -554,6 +677,180 @@ describe('StoryLoadService', () => {
     });
     expect(preview.updates[0]).not.toHaveProperty('dbRow');
   });
+  it('confirma solo las filas válidas si hay responsables bloqueados y HU omitidas', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ code: 'HU-7', status: 'completed' }),
+      existingStory({
+        id: 'other',
+        code: 'HU-9',
+        sprint_id: 's4',
+        sprints: { name: 'Sprint-4', team_id: 't', status: 'in_progress' },
+      }),
+    ]);
+    const person = { id: 'ana', name: 'Ana Pérez', email: 'ana@blucorela.com' };
+    repo.findAssigneeMembers.mockResolvedValue([person]);
+    repo.findAssigneeDirectory.mockResolvedValue([{ ...person, teams: [] }]);
+    const input = {
+      stories: [
+        { ...dto.stories[0], assigneeEmail: 'unknown@bank.com' },
+        {
+          ...dto.stories[0],
+          assigneeName: 'Perez, Ana',
+          assigneeEmail: 'outside@bank.com',
+        },
+        { code: 'HU-7' },
+        { code: 'HU-9' },
+      ],
+    };
+    const preview = await service.preview('t', 's', user, input);
+    expect(preview).toMatchObject({
+      errors: [],
+      blocked: [{ row: 1, reason: 'assignee' }],
+      skipped: [
+        {
+          row: 3,
+          reason: 'finalized',
+          storyId: 'old',
+          sprintId: 's',
+          current: { status: 'completed' },
+        },
+        {
+          row: 4,
+          reason: 'other_sprint',
+          storyId: 'other',
+          sprintId: 's4',
+          sprintStatus: 'in_progress',
+        },
+      ],
+      assigneeConfirmations: [{ row: 2, receivedName: 'Perez, Ana', person }],
+      confirmationToken: expect.any(String),
+    });
+    await service.apply('t', 's', user, {
+      ...input,
+      confirmationToken: preview.confirmationToken!,
+    });
+    expect(repo.apply).toHaveBeenCalledWith(
+      't',
+      's',
+      [
+        {
+          name: 'Historia',
+          story_points: 3,
+          assigned_employee_id: 'ana',
+          expected_id: null,
+        },
+      ],
+      expect.any(String),
+      user.employeeId,
+    );
+  });
+
+  it('rechaza al confirmar si cambió el sprint de una fila que sigue omitida', async () => {
+    const input = { stories: [...dto.stories, { code: 'HU-7' }] };
+    const moved = (sprintId: string) => existingStory({ sprint_id: sprintId });
+    repo.findStoriesByCodes.mockResolvedValue([moved('s2')]);
+    const preview = await service.preview('t', 's', user, input);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    repo.findStoriesByCodes.mockResolvedValue([moved('s3')]);
+    await expect(
+      service.apply('t', 's', user, {
+        ...input,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject(stale);
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+
+  it('rechaza la confirmación cuando el responsable por nombre sale del equipo', async () => {
+    const person = { id: 'ana', name: 'Ana Pérez', email: 'ana@blucorela.com' };
+    repo.findAssigneeMembers.mockResolvedValue([person]);
+    repo.findAssigneeDirectory.mockResolvedValue([{ ...person, teams: [] }]);
+    const input = {
+      stories: [
+        { ...dto.stories[0], assigneeName: 'Ana Pérez' },
+        dto.stories[0],
+      ],
+    };
+    const preview = await service.preview('t', 's', user, input);
+    expect(preview.assigneeConfirmations).toHaveLength(1);
+    repo.findAssigneeMembers.mockResolvedValue([]);
+    repo.findAssigneeDirectory.mockResolvedValue([
+      {
+        ...person,
+        teams: [{ id: 'new', code: 'new', name: 'Equipo nuevo' }],
+      },
+    ]);
+    await expect(
+      service.apply('t', 's', user, {
+        ...input,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject(stale);
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+
+  it('crea el sprint solo con las filas válidas y no lo crea si todas se bloquean', async () => {
+    const blocked = { ...dto.stories[0], assigneeEmail: 'unknown@bank.com' };
+    const allBlocked = { stories: [blocked] };
+    expect(
+      await service.previewNewSprint('t', user, config, allBlocked),
+    ).toMatchObject({
+      creates: [],
+      blocked: [{ row: 1 }],
+      confirmationToken: null,
+    });
+    await expect(
+      service.applyNewSprint('t', user, config, {}, allBlocked),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(sprint.createWithStoryLoad).not.toHaveBeenCalled();
+
+    const mixed = {
+      stories: [
+        blocked,
+        {
+          ...dto.stories[0],
+          externalSource: 'jira' as const,
+          externalKey: 'BELCMW-167',
+        },
+      ],
+    };
+    const preview = await service.previewNewSprint('t', user, config, mixed);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    await service.applyNewSprint(
+      't',
+      user,
+      config,
+      {},
+      { ...mixed, confirmationToken: preview.confirmationToken! },
+    );
+    expect(sprint.createWithStoryLoad).toHaveBeenCalledWith(
+      't',
+      { display_number: 24 },
+      [
+        {
+          name: 'Historia',
+          story_points: 3,
+          external_source: 'jira',
+          external_key: 'BELCMW-167',
+          expected_id: null,
+        },
+      ],
+      expect.any(String),
+      user.employeeId,
+    );
+  });
+
+  it('no consulta el directorio global para un correo vigente del equipo', async () => {
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ ...dto.stories[0], assigneeEmail: 'arch@b.com' }],
+    });
+    expect(preview.creates[0].assignee).toMatchObject({
+      id: 'a',
+      email: 'arch@b.com',
+    });
+    expect(repo.findAssigneeDirectory).not.toHaveBeenCalled();
+  });
+
   it('propagates replay conflict', async () => {
     const preview = await service.preview('t', 's', user, dto);
     repo.apply.mockRejectedValue(
@@ -568,5 +865,315 @@ describe('StoryLoadService', () => {
       status: 409,
       message: 'Esta confirmación ya se usó',
     });
+  });
+  it.each(['existing', 'new'] as const)(
+    'usa el período %s y distingue vacaciones parciales y completas',
+    async (entry) => {
+      const start = entry === 'new' ? config.startDate : '2026-12-01';
+      const end = entry === 'new' ? config.endDate : '2026-12-15';
+      sprint.findById.mockResolvedValue({
+        id: 's',
+        name: 'Sprint-1',
+        status: 'planned',
+        startDate: start,
+        endDate: end,
+      });
+      repo.findAssigneeMembers.mockImplementation((_team, from, to) => {
+        expect([from, to]).toEqual([start, end]);
+        return Promise.resolve([
+          {
+            id: 'partial',
+            name: 'Ana Pérez',
+            email: 'partial@x.com',
+            onVacation: { kind: 'parcial', dates: [] },
+          },
+          {
+            id: 'full',
+            name: 'Eva Pérez',
+            email: 'full@x.com',
+            onVacation: { kind: 'completo', dates: [] },
+          },
+        ]);
+      });
+      const input = {
+        stories: [
+          { ...dto.stories[0], assigneeEmail: 'partial@x.com' },
+          { ...dto.stories[0], assigneeEmail: 'full@x.com' },
+        ],
+      };
+      const preview =
+        entry === 'new'
+          ? await service.previewNewSprint('t', user, config, input)
+          : await service.preview('t', 's', user, input);
+      expect(preview.creates).toHaveLength(1);
+      expect(preview.warnings).toEqual([
+        { row: 1, message: expect.stringContaining('parte del sprint') },
+      ]);
+      expect(preview.blocked).toEqual([
+        expect.objectContaining({
+          row: 2,
+          message: expect.stringContaining('todo el sprint'),
+        }),
+      ]);
+    },
+  );
+  it('avisa si conserva al responsable de vacaciones y bloquea cambiar otra HU a esa persona', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ assigned_employee_id: 'full' }),
+      existingStory({ id: 'other', code: 'HU-8', assigned_employee_id: 'a' }),
+    ]);
+    repo.findAssigneeMembers.mockResolvedValue([
+      ...leaders,
+      {
+        id: 'full',
+        name: 'Eva Pérez',
+        email: 'full@x.com',
+        onVacation: { kind: 'completo', dates: [] },
+      },
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      overwrite: true,
+      stories: ['HU-7', 'HU-8'].map((code) => ({
+        ...dto.stories[0],
+        code,
+        description: 'Cambio',
+        assigneeEmail: 'full@x.com',
+      })),
+    });
+    expect(preview.updates).toEqual([
+      expect.objectContaining({
+        code: 'HU-7',
+        changes: { description: { from: null, to: 'Cambio' } },
+      }),
+    ]);
+    expect(preview.warnings).toEqual([
+      {
+        row: 1,
+        message: expect.stringContaining('Se conservará como responsable'),
+      },
+    ]);
+    expect(preview.blocked).toEqual([
+      expect.objectContaining({
+        row: 2,
+        message: expect.stringContaining('Elige otro responsable'),
+      }),
+    ]);
+  });
+  const mixedOverwrite = {
+    stories: [
+      {
+        code: 'HU-7',
+        externalSource: 'jira' as const,
+        externalKey: 'ABC-7',
+        storyPoints: 5,
+      },
+      dto.stories[0],
+    ],
+  };
+
+  it('omite textos largos y aplica las filas dentro de los límites', async () => {
+    const valid = {
+      ...dto.stories[0],
+      name: 'a'.repeat(180),
+      description: 'b'.repeat(5000),
+    };
+    const input = {
+      stories: [
+        valid,
+        { ...dto.stories[0], name: 'a'.repeat(181) },
+        { ...dto.stories[0], description: 'b'.repeat(5001) },
+      ],
+    };
+    const preview = await service.preview('t', 's', user, input);
+    expect(preview.errors).toEqual([]);
+    expect(preview.creates.map(({ row }) => row)).toEqual([1]);
+    expect(preview.skipped).toMatchObject([
+      {
+        row: 2,
+        reason: 'too_long',
+        message:
+          'El nombre tiene 181 caracteres y el máximo es 180. Acórtalo y vuelve a cargarla',
+      },
+      {
+        row: 3,
+        reason: 'too_long',
+        message:
+          'La descripción tiene 5001 caracteres y el máximo es 5000. Acórtala y vuelve a cargarla',
+      },
+    ]);
+    await service.apply('t', 's', user, {
+      ...input,
+      confirmationToken: preview.confirmationToken!,
+    });
+    expect(repo.apply.mock.calls[0][2]).toEqual([
+      {
+        expected_id: null,
+        name: valid.name,
+        description: valid.description,
+        story_points: 3,
+      },
+    ]);
+  });
+
+  it('expone el cambio pendiente y no emite token sin respuesta', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
+    const preview = await service.preview('t', 's', user, mixedOverwrite);
+    expect(preview.confirmationToken).toBeNull();
+    expect(preview.updates).toEqual([]);
+    expect(preview.pendingOverwrite).toMatchObject([
+      { row: 1, code: 'HU-7', changes: { storyPoints: { from: 3, to: 5 } } },
+    ]);
+    expect(preview.pendingOverwrite[0]).not.toHaveProperty('dbRow');
+    expect(preview.warnings).toEqual([]);
+  });
+
+  it.each([true, false])(
+    'aplica la decisión overwrite=%s',
+    async (overwrite) => {
+      repo.findStoriesByCodes.mockResolvedValue([existingStory()]);
+      const input = { ...mixedOverwrite, overwrite };
+      const preview = await service.preview('t', 's', user, input);
+      expect(preview.confirmationToken).toEqual(expect.any(String));
+      expect(preview.pendingOverwrite).toEqual([]);
+      expect(preview.updates.map(({ code }) => code)).toEqual(
+        overwrite ? ['HU-7'] : [],
+      );
+      expect(preview.skipped.map(({ reason }) => reason)).toEqual(
+        overwrite ? [] : ['kept'],
+      );
+      expect(preview.warnings.map(({ message }) => message)).toEqual(
+        overwrite
+          ? [
+              'Ya existe una historia con la referencia ABC-7 (HU-7). Se va a sobrescribir',
+            ]
+          : [],
+      );
+      await service.apply('t', 's', user, {
+        ...input,
+        confirmationToken: preview.confirmationToken!,
+      });
+      expect(repo.apply.mock.calls[0][2]).toEqual([
+        ...(overwrite
+          ? [
+              {
+                expected_id: 'old',
+                code: 'HU-7',
+                external_source: 'jira',
+                external_key: 'ABC-7',
+                story_points: 5,
+              },
+            ]
+          : []),
+        { expected_id: null, name: 'Historia', story_points: 3 },
+      ]);
+    },
+  );
+
+  it('permite confirmar una reimportación idéntica sin preguntar', async () => {
+    repo.findStoriesByReferences.mockResolvedValue([
+      existingStory({ external_source: 'jira', external_key: 'ABC-7' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [
+        { ...dto.stories[0], externalSource: 'jira', externalKey: 'ABC-7' },
+      ],
+    });
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    expect(preview.updates).toMatchObject([{ code: 'HU-7', changes: {} }]);
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.warnings).toEqual([]);
+  });
+
+  it.each([
+    ['in_progress', 'En progreso'],
+    ['blocked', 'Bloqueada'],
+  ])('avisa del retroceso desde %s', async (status, label) => {
+    repo.findStoriesByCodes.mockResolvedValue([existingStory({ status })]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ code: 'HU-7', status: 'planned' }],
+      overwrite: true,
+    });
+    expect(preview.warnings).toEqual([
+      { row: 1, message: `Retroceso de estado: ${label} → Planificada` },
+    ]);
+  });
+
+  it('rechaza cambiar overwrite aun cuando el plan sea idéntico', async () => {
+    const preview = await service.preview('t', 's', user, {
+      ...dto,
+      overwrite: true,
+    });
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    await expect(
+      service.apply('t', 's', user, {
+        ...dto,
+        overwrite: false,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+  it('conserva las HU existentes sin validar sus cambios y permite crear las nuevas', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ status: 'completed' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      overwrite: false,
+      stories: [
+        {
+          code: 'HU-7',
+          name: 'x'.repeat(181),
+          description: 'x'.repeat(5001),
+          status: 'in_progress',
+          assigneeName: 'Desconocido',
+        },
+        ...dto.stories,
+      ],
+    });
+    expect(preview.skipped).toMatchObject([
+      { reason: 'kept', message: 'Se conservará la HU existente sin cambios' },
+    ]);
+    expect(preview.errors).toEqual([]);
+    expect(preview.blocked).toEqual([]);
+    expect(preview.warnings).toEqual([]);
+    expect(preview.assigneeConfirmations).toEqual([]);
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.creates).toHaveLength(1);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    expect(repo.findAssigneeDirectory).not.toHaveBeenCalled();
+  });
+
+  it('ignora espacios exteriores y CRLF al comparar nombre y descripción', async () => {
+    repo.findStoriesByCodes.mockResolvedValue([
+      existingStory({ name: '  A\r\nB  ', description: '  C\r\nD  ' }),
+    ]);
+    const preview = await service.preview('t', 's', user, {
+      stories: [{ code: 'HU-7', name: 'A\nB', description: 'C\nD' }],
+    });
+    expect(preview.pendingOverwrite).toEqual([]);
+    expect(preview.updates).toMatchObject([{ changes: {} }]);
+  });
+
+  it('rechaza confirmar con overwrite true un token emitido sin overwrite', async () => {
+    const preview = await service.preview('t', 's', user, dto);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
+    await expect(
+      service.apply('t', 's', user, {
+        ...dto,
+        overwrite: true,
+        confirmationToken: preview.confirmationToken!,
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(repo.apply).not.toHaveBeenCalled();
+  });
+
+  it('omite too_long al crear un sprint y permite cargar la HU válida', async () => {
+    const preview = await service.previewNewSprint('t', user, config, {
+      stories: [...dto.stories, { name: 'x'.repeat(181), storyPoints: 1 }],
+    });
+    expect(preview.skipped).toMatchObject([{ row: 2, reason: 'too_long' }]);
+    expect(preview.creates).toHaveLength(1);
+    expect(preview.errors).toEqual([]);
+    expect(preview.confirmationToken).toEqual(expect.any(String));
   });
 });

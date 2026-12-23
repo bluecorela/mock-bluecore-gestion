@@ -6,6 +6,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   ServiceUnavailableException,
   UseGuards,
 } from '@nestjs/common';
@@ -23,6 +24,7 @@ import type { AuthenticatedUser } from './interfaces/auth-user.interface';
 import { AdminGuard } from './admin.guard';
 import { CreateAuthUserDto } from './dto/create-auth-user.dto';
 import { UpdateAuthUserDto } from './dto/update-auth-user.dto';
+import { LeadershipOptionsQueryDto } from './dto/leadership-options.dto';
 import { LoginDto } from './dto/login.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { Throttle } from '@nestjs/throttler';
@@ -137,6 +139,28 @@ export class AuthController {
   @ApiOperation({ summary: 'Obtener usuarios y equipos para administración' })
   getUsersContext() {
     return this.authService.getUsersContext();
+  }
+
+  @Get('users/:id/leadership-options')
+  @UseGuards(AuthGuard, AdminGuard)
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Consultar equipos y líderes vigentes para un cambio de rol',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Cargos vigentes y opciones de designación',
+  })
+  @ApiResponse({ status: 404, description: 'Usuario no encontrado' })
+  getLeadershipOptions(
+    @Param('id') id: string,
+    @Query() query: LeadershipOptionsQueryDto,
+  ) {
+    return this.authService.getLeadershipOptions(
+      id,
+      query.role,
+      query.includeTeam,
+    );
   }
 
   @Get('users/:id')

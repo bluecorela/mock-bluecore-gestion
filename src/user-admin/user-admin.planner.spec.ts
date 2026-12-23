@@ -159,9 +159,7 @@ describe('planCreate', () => {
     expect(POOL_TEAM_CODE).toBe('pool-de-vacaciones');
     expect(
       planCreate([{ ...create, equipo_id: POOL }], ctx)[0].errors,
-    ).toContain(
-      'No se puede dar de alta en el pool de vacaciones; usa Rotación en la web',
-    );
+    ).toContainEqual(expect.stringContaining('el Admin usa Rotación'));
   });
   it('rechaza designar QA como líder', () =>
     expect(
@@ -181,7 +179,10 @@ describe('planCreate', () => {
   it('avisa el reemplazo con nombres del contexto', () => {
     ctx.teams.get(A)!.leaders.architect = luis();
     expect(
-      planCreate([{ ...create, designar_como_lider: true }], ctx)[0].warnings,
+      planCreate(
+        [{ ...create, designar_como_lider: true, reemplazar: true }],
+        ctx,
+      )[0].warnings,
     ).toEqual([replacement]);
   });
   it('avisa que Arquitecto sin designar queda como integrante', () =>
@@ -247,24 +248,113 @@ describe('planRole', () => {
     expect(
       planRole({ ...role, rol: 'Otro' as RoleRow['rol'] }, ctx).errors,
     ).toContain('Rol desconocido'));
-  it('avisa si sigue figurando como arquitecto', () => {
-    currentLeader();
-    expect(planRole(role, ctx).warnings).toEqual([
-      'Sigue figurando como arquitecto de SGB Evolución hasta que lo reemplaces en Equipos',
-    ]);
-  });
-  it('avisa si sigue figurando como Scrum Master', () => {
-    ctx.teams.get(A)!.leaders.scrumMaster = ana;
-    expect(planRole(role, ctx).warnings).toEqual([
-      'Sigue figurando como Scrum Master de SGB Evolución hasta que lo reemplaces en Equipos',
-    ]);
-  });
+  it.each(['Arquitecto', 'Scrum Master'] as const)(
+    'bloquea el cambio si la consulta detecta liderazgo vigente de %s',
+    (cargo) => {
+      const result = planRole(role, ctx, {
+        currentLeadership: [
+          { teamId: B, teamName: 'Equipo externo', role: cargo },
+        ],
+        teams: [],
+      });
+      expect(result.errors).toEqual([
+        `Ana Pérez es ${cargo === 'Arquitecto' ? 'arquitecto' : cargo} de Equipo externo. Reemplázala primero en Equipos.`,
+      ]);
+    },
+  );
   it('resume Sin cambios si ya tiene el rol', () =>
     expect(planRole({ ...role, rol: 'Arquitecto' }, ctx)).toMatchObject({
       action: 'cambiar_rol',
       summary: 'Sin cambios',
       errors: [],
     }));
+  describe('selección de equipo', () => {
+    const target = { ...role, rol: 'Arquitecto' as const };
+    const teamA = {
+      teamId: A,
+      teamName: 'SGB Evolución',
+      hasActiveProject: true,
+      currentLeader: null,
+    };
+    const teamB = { ...teamA, teamId: B, teamName: 'Beta' };
+
+    beforeEach(() => {
+      ana.role = 'Ingeniero de QA';
+    });
+
+    it('designa automáticamente en el único equipo libre', () => {
+      const result = planRole(target, ctx, {
+        currentLeadership: [],
+        teams: [teamA],
+      });
+      expect(result.warnings).toEqual([
+        'Se designará a Ana Pérez como arquitecto de SGB Evolución',
+      ]);
+      expect(result.resolvedDesignation).toEqual({
+        teamId: A,
+        replace: false,
+        expectedLeaderId: null,
+      });
+    });
+
+    it('pide elegir con varios equipos y acepta ninguno', () => {
+      const options = { currentLeadership: [], teams: [teamA, teamB] };
+      expect(planRole(target, ctx, options).errors[0]).toContain(`Beta (${B})`);
+      const result = planRole(
+        { ...target, equipo_id: 'ninguno' },
+        ctx,
+        options,
+      );
+      expect(result.errors).toEqual([]);
+      expect(result.resolvedDesignation).toBeUndefined();
+    });
+
+    it('rechaza equipo en un no-op', () => {
+      expect(planRole({ ...role, equipo_id: A }, ctx)).toMatchObject({
+        noop: true,
+        errors: ['La designación requiere un cambio real de rol'],
+      });
+    });
+
+    it('pide confirmación y conserva al líder con reemplazar=false', () => {
+      const options = {
+        currentLeadership: [],
+        teams: [
+          {
+            ...teamA,
+            currentLeader: { id: B, name: 'Luis', isAdmin: false },
+          },
+        ],
+      };
+      expect(planRole(target, ctx, options).errors).toEqual([
+        'Actualmente Luis es arquitecto de SGB Evolución. ¿Quieres cambiarlo por Ana Pérez?',
+      ]);
+      expect(
+        planRole({ ...target, reemplazar: false }, ctx, options),
+      ).toMatchObject({
+        errors: [],
+        warnings: [architectMemberWarning],
+        resolvedDesignation: { teamId: A, replace: false, expectedLeaderId: B },
+      });
+    });
+
+    it.each([
+      [{ ...teamA, hasActiveProject: false }, 'no tiene un proyecto activo'],
+      [
+        { ...teamA, currentLeader: { id: B, name: 'Luis', isAdmin: true } },
+        'es Admin',
+      ],
+    ])('bloquea un equipo no designable: %j', (team, message) => {
+      const options = { currentLeadership: [], teams: [team] };
+      expect(
+        planRole({ ...target, reemplazar: true }, ctx, options).errors[0],
+      ).toContain(message);
+      expect(
+        planRole({ ...target, equipo_id: 'ninguno' }, ctx, options).errors,
+      ).not.toEqual([]);
+    });
+  });
+
   it('resuelve correo normalizado y nombre', () =>
     expect(planRole({ ...role, correo: ' Ana@X.com ' }, ctx)).toMatchObject({
       errors: [],
@@ -293,20 +383,18 @@ describe('planMove', () => {
   });
   it('rechaza vacaciones o cobertura', () => {
     ana.onVacationOrCovering = true;
-    expect(planMove(move, ctx).errors).toContain(
-      'Tiene vacaciones activas o está cubriendo; usa Rotación en la web',
+    expect(planMove(move, ctx).errors).toContainEqual(
+      expect.stringContaining('el Arquitecto usa el cuadro de sprints'),
     );
   });
   it('rechaza destino pool por code', () =>
     expect(
       planMove({ ...move, equipo_destino_id: POOL }, ctx).errors,
-    ).toContain(
-      'No se puede mover al pool de vacaciones; usa Rotación en la web',
-    ));
-  it('avisa si es líder del origen', () => {
+    ).toContainEqual(expect.stringContaining('usa planificar_cobertura')));
+  it('rechaza mover a un líder del origen', () => {
     currentLeader();
-    expect(planMove(move, ctx).warnings).toContain(
-      'Sigue figurando como arquitecto de SGB Evolución hasta que lo reemplaces en Equipos',
+    expect(planMove(move, ctx).errors).toContain(
+      'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
     );
   });
   it('rechaza persona Admin', () => {
@@ -378,7 +466,8 @@ describe('planMove', () => {
   it('avisa reemplazo en el destino', () => {
     ctx.teams.get(B)!.leaders.architect = luis();
     expect(
-      planMove({ ...move, designar_como_lider: true }, ctx).warnings,
+      planMove({ ...move, designar_como_lider: true, reemplazar: true }, ctx)
+        .warnings,
     ).toEqual([
       'Reemplaza a Luis Salgado como arquitecto de B; sus sprints planificados pasan a Ana Pérez',
     ]);
@@ -435,13 +524,18 @@ describe('planDesignate', () => {
   });
   it('avisa reemplazo de arquitecto', () => {
     ctx.teams.get(A)!.leaders.architect = luis();
-    expect(planDesignate(designate, ctx).warnings).toEqual([replacement]);
+    expect(
+      planDesignate({ ...designate, reemplazar: true }, ctx).warnings,
+    ).toEqual([replacement]);
   });
   it('avisa reemplazo de Scrum Master con nombres del contexto', () => {
     ana.activeRoleCodes = ['SCRUM_MASTER'];
     ctx.teams.get(A)!.leaders.scrumMaster = luis();
     expect(
-      planDesignate({ ...designate, rol: 'Scrum Master' }, ctx).warnings,
+      planDesignate(
+        { ...designate, rol: 'Scrum Master', reemplazar: true },
+        ctx,
+      ).warnings,
     ).toEqual([
       'Reemplaza a Luis Salgado como Scrum Master de SGB Evolución; sus sprints planificados pasan a Ana Pérez',
     ]);
@@ -562,7 +656,9 @@ describe('identidad de líderes por UUID', () => {
     ctx.teams.get(A)!.leaders.architect = other;
     ctx.teams.get(A)!.leaders.scrumMaster = other;
     expect(planRole(role, ctx).warnings).toEqual([]);
-    expect(planDesignate(designate, ctx)).toMatchObject({
+    expect(
+      planDesignate({ ...designate, reemplazar: true }, ctx),
+    ).toMatchObject({
       noop: false,
       warnings: [
         'Reemplaza a Otra Ana como arquitecto de SGB Evolución; sus sprints planificados pasan a Ana Pérez',
@@ -660,11 +756,23 @@ describe('designar también mueve (13 nov)', () => {
       expect(result.errors).toContain(
         'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
       );
-      expect(planMove(move, ctx).warnings.join()).toContain(
-        'Sigue figurando como arquitecto',
-      );
+      expect(planMove(move, ctx).errors.join()).toContain('Es el arquitecto');
     },
   );
+  it('muestra las HU del origen al mover o mover y designar', () => {
+    ana.activeStoriesByTeam = new Map([
+      [A, ['HU-4', 'HU-5']],
+      [B, ['HU-6']],
+    ]);
+    for (const plan of [planMove(move, ctx), planDesignate(row, ctx)]) {
+      expect(plan.errors).toContain(
+        'Ana Pérez mantiene actualmente 2 historias activas en SGB Evolución (HU-4, HU-5). Se recomienda cerrarlas o reasignarlas antes de cambiarlo de equipo. Habla con el arquitecto de SGB Evolución.',
+      );
+    }
+    expect(planDesignate(designate, ctx).errors).toEqual([]);
+    delete ana.activeStoriesByTeam;
+  });
+
   it('si ya es integrante solo designa', () => {
     expect(planDesignate(designate, ctx).resolvedMove).toBeUndefined();
   });
@@ -724,14 +832,13 @@ describe.each(['designar', 'mover'] as const)(
           employeeId: 'ana',
         });
         const withoutDesignation = planMove(move, ctx);
-        expect(withoutDesignation.errors).toEqual([]);
         expect(
           withoutDesignation.resolvedMove?.closeSourceLeader,
         ).toBeUndefined();
-        expect(withoutDesignation.warnings).toEqual(
+        expect(withoutDesignation.errors).toEqual(
           expect.arrayContaining([
-            'Sigue figurando como arquitecto de SGB Evolución hasta que lo reemplaces en Equipos',
-            'Sigue figurando como Scrum Master de SGB Evolución hasta que lo reemplaces en Equipos',
+            'Es el arquitecto de SGB Evolución: designa primero a su reemplazo',
+            'Es el Scrum Master de SGB Evolución: primero reemplázalo o cierra su cargo en Equipos',
           ]),
         );
       },

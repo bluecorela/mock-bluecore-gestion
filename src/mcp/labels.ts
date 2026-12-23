@@ -15,6 +15,10 @@ export const ESTADOS_INVERSOS: Readonly<Record<string, string>> = {
 
 export interface Historia {
   codigo?: string;
+  origen?: 'jira' | 'azure';
+  referencia?: string;
+  responsable_nombre?: string;
+  sin_responsable?: true;
   nombre?: string;
   descripcion?: string;
   puntos?: number;
@@ -26,6 +30,14 @@ export interface Historia {
 export function aHistoriaApi(h: Historia) {
   return {
     ...(h.codigo === undefined ? {} : { code: h.codigo }),
+    ...(h.origen === undefined ? {} : { externalSource: h.origen }),
+    ...(h.referencia === undefined ? {} : { externalKey: h.referencia }),
+    ...(h.responsable_nombre === undefined
+      ? {}
+      : { assigneeName: h.responsable_nombre }),
+    ...(h.sin_responsable === undefined
+      ? {}
+      : { withoutAssignee: h.sin_responsable }),
     ...(h.nombre === undefined ? {} : { name: h.nombre }),
     ...(h.descripcion === undefined ? {} : { description: h.descripcion }),
     ...(h.puntos === undefined ? {} : { storyPoints: h.puntos }),
@@ -39,6 +51,8 @@ export function aHistoriaApi(h: Historia) {
 
 export interface HistoriaApi {
   code: string | null;
+  externalSource?: Historia['origen'] | null;
+  externalKey?: string | null;
   name: string;
   storyPoints: number;
   status: string;
@@ -52,6 +66,8 @@ export function deHistoriaApi(
 ) {
   return {
     codigo: s.code,
+    origen: s.externalSource ?? null,
+    referencia: s.externalKey ?? null,
     nombre: s.name,
     puntos: s.storyPoints,
     estado: ESTADOS_INVERSOS[s.status] ?? s.status,

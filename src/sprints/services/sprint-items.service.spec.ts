@@ -6,9 +6,14 @@ import { SprintsRepository } from '../repositories/sprints.repository';
 describe('SprintItemsService', () => {
   const itemsRepository = {
     update: jest.fn(),
+    create: jest.fn(),
+    nextCode: jest.fn(),
+    findStoryAssignee: jest.fn(),
     findAll: jest.fn(),
     createInitiative: jest.fn(),
     updateInitiative: jest.fn(),
+    deleteInitiative: jest.fn(),
+    remove: jest.fn(),
   };
   const sprintsRepository = {
     findById: jest.fn(),
@@ -38,6 +43,34 @@ describe('SprintItemsService', () => {
       }),
     ).rejects.toThrow('No se puede modificar un sprint completado');
   });
+
+  it.each([
+    ['completed', '2026-09-06T03:59:59Z', '2026-09-05'],
+    ['cancelled', null, '2026-09-12'],
+    ['in_progress', null, undefined],
+    ['planned', null, undefined],
+  ])(
+    'lista iniciativas de un sprint %s con la fecha correspondiente',
+    async (status, closedAt, referenceDate) => {
+      sprintsRepository.findById.mockResolvedValue({
+        id: 'sprint-id',
+        status,
+        closedAt,
+        endDate: '2026-09-12',
+      });
+      const initiatives = [{ id: 'initiative-id' }];
+      itemsRepository.findAll.mockResolvedValue(initiatives);
+
+      await expect(
+        service.findAll('team-id', 'sprint-id', 'initiatives'),
+      ).resolves.toEqual(initiatives);
+      expect(itemsRepository.findAll).toHaveBeenCalledWith(
+        'sprint_initiatives',
+        'sprint-id',
+        referenceDate,
+      );
+    },
+  );
 
   it('rechaza cambiar el código de una HU sin escribir en el repositorio', async () => {
     itemsRepository.findAll.mockResolvedValue([
@@ -71,7 +104,7 @@ describe('SprintItemsService', () => {
         code: ' hu-1 ',
         name: 'Nombre actualizado',
       }),
-    ).resolves.toEqual({ id: 'item-id' });
+    ).resolves.toEqual({ id: 'item-id', warnings: [] });
 
     expect(itemsRepository.update).toHaveBeenCalledWith(
       'sprint_user_stories',
@@ -80,6 +113,44 @@ describe('SprintItemsService', () => {
       { name: 'Nombre actualizado' },
     );
     expect(itemsRepository.update.mock.calls[0][3]).not.toHaveProperty('code');
+  });
+
+  it.each([true, false])(
+    'borra por RPC y devuelve masterCancelled=%s',
+    async (masterCancelled) => {
+      itemsRepository.deleteInitiative.mockResolvedValue(masterCancelled);
+      await expect(
+        service.remove('team-id', 'sprint-id', 'item-id', 'initiatives'),
+      ).resolves.toEqual({ masterCancelled });
+      expect(itemsRepository.deleteInitiative).toHaveBeenCalledWith(
+        'team-id',
+        'sprint-id',
+        'item-id',
+      );
+      expect(sprintsRepository.findById).not.toHaveBeenCalled();
+      expect(itemsRepository.remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['stories', 'sprint_user_stories'],
+    ['bugs', 'sprint_bugs'],
+    ['risks', 'sprint_risks'],
+  ] as const)('mantiene el DELETE de %s sin cuerpo', async (kind, table) => {
+    itemsRepository.remove.mockResolvedValue(true);
+    await expect(
+      service.remove('team-id', 'sprint-id', 'item-id', kind),
+    ).resolves.toBeUndefined();
+    expect(sprintsRepository.findById).toHaveBeenCalledWith(
+      'team-id',
+      'sprint-id',
+    );
+    expect(itemsRepository.remove).toHaveBeenCalledWith(
+      table,
+      'sprint-id',
+      'item-id',
+    );
+    expect(itemsRepository.deleteInitiative).not.toHaveBeenCalled();
   });
 
   it('clears resolved_at when reopening a bug', async () => {
@@ -137,4 +208,52 @@ describe('SprintItemsService', () => {
       { status: 'monitoring', resolved_at: null },
     );
   });
+  it.each(['create', 'update'] as const)(
+    '%s devuelve el aviso parcial y guarda la HU',
+    async (operation) => {
+      sprintsRepository.findById.mockResolvedValue({
+        teamId: 'team-id',
+        id: 'sprint-id',
+        status: 'in_progress',
+        startDate: '2026-12-17',
+        endDate: '2026-12-19',
+      });
+      itemsRepository.findAll.mockResolvedValue([
+        { id: 'item-id', assignedEmployeeId: 'ana' },
+      ]);
+      itemsRepository.findStoryAssignee.mockResolvedValue({
+        name: 'Ana',
+        onVacation: {
+          kind: 'parcial',
+          dates: [{ startDate: '2026-12-17', endDate: '2026-12-17' }],
+        },
+      });
+      itemsRepository.create.mockResolvedValue({ id: 'item-id' });
+      const result =
+        operation === 'create'
+          ? service.create('team-id', 'sprint-id', 'stories', {
+              name: 'HU',
+              assignedEmployeeId: 'ana',
+            })
+          : service.update('team-id', 'sprint-id', 'item-id', 'stories', {
+              name: 'HU',
+            });
+      await expect(result).resolves.toMatchObject({
+        id: 'item-id',
+        warnings: [
+          {
+            code: 'ASSIGNEE_PARTIAL_VACATION',
+            message: expect.stringContaining('parte del sprint'),
+          },
+        ],
+      });
+      expect(itemsRepository.findStoryAssignee).toHaveBeenCalledWith(
+        'team-id',
+        '2026-12-17',
+        '2026-12-19',
+        'ana',
+      );
+      expect(itemsRepository[operation]).toHaveBeenCalled();
+    },
+  );
 });

@@ -285,12 +285,6 @@ it.each([
     'designar_lider',
   ],
   [
-    'aplicado, cargo de origen sin cerrar',
-    'quitar_sm_origen',
-    'Quita el SM del equipo de origen en Equipos',
-    'Usa designar_lider',
-  ],
-  [
     'creada, designación fallida',
     'designar_lider',
     'Usa designar_lider',
@@ -359,48 +353,40 @@ it('designar acepta y valida el origen UUID', () => {
   ).toBe(false);
 });
 
-it.each([false, true])(
-  'informa el cierre de SM pendiente tras designación fallida: %s',
-  async (pendingSource) => {
-    const { tools, post } = setup();
-    const row = {
-      correo: usuarios[0].correo,
-      rol: 'Arquitecto' as const,
-      equipo_id: id,
-    };
-    post.mockResolvedValueOnce({
-      errors: 0,
-      rows: [
-        {
-          row: 1,
-          action: 'designar',
-          summary: 'Mover y designar',
-          errors: [],
-          warnings: [],
-          confirmationToken: 'firmado',
-          expiresAt: new Date(Date.now() + 60000).toISOString(),
-        },
-      ],
-    });
-    await tools.designar_lider(row);
-    post.mockResolvedValueOnce({
-      row: 1,
-      correo: row.correo,
-      estado: 'aplicado, designación fallida',
-      // El texto del detalle no decide el pendiente; solo el campo pendientes.
-      detalle: 'Movimiento aplicado, designación fallida: No disponible',
-      pendientes: pendingSource
-        ? ['designar_lider', 'quitar_sm_origen']
-        : ['designar_lider'],
-    });
-    const result = await tools.designar_lider({ ...row, confirmar: true });
-    const pending = result.content[0].text.split('Pendientes: ')[1];
-    expect(pending).toContain('Usa designar_lider');
-    expect(
-      pending.includes('Quita el SM del equipo de origen en Equipos'),
-    ).toBe(pendingSource);
-  },
-);
+it('indica cómo reintentar la designación si el movimiento ya se aplicó', async () => {
+  const { tools, post } = setup();
+  const row = {
+    correo: usuarios[0].correo,
+    rol: 'Arquitecto' as const,
+    equipo_id: id,
+  };
+  post.mockResolvedValueOnce({
+    errors: 0,
+    rows: [
+      {
+        row: 1,
+        action: 'designar',
+        summary: 'Mover y designar',
+        errors: [],
+        warnings: [],
+        confirmationToken: 'firmado',
+        expiresAt: new Date(Date.now() + 60000).toISOString(),
+      },
+    ],
+  });
+  await tools.designar_lider(row);
+  post.mockResolvedValueOnce({
+    row: 1,
+    correo: row.correo,
+    estado: 'aplicado, designación fallida',
+    detalle: 'Movimiento aplicado, designación fallida: No disponible',
+    pendientes: ['designar_lider'],
+  });
+  const result = await tools.designar_lider({ ...row, confirmar: true });
+  expect(result.content[0].text).toContain(
+    `Pendientes: ${row.correo}: aplicado, designación fallida. Usa designar_lider.`,
+  );
+});
 it('describe los equipos liderados en listar_usuarios', () => {
   expect(userDescriptions.listar_usuarios).toContain(
     'equipos que lidera (campo lidera)',
@@ -417,4 +403,103 @@ it('no deduce pendientes del estado ni del detalle', async () => {
   });
   const result = await tools.crear_usuarios({ usuarios, confirmar: true });
   expect(result.content[0].text).not.toContain('Pendientes');
+});
+
+it('cambiar_rol acepta ninguno y mantiene equipo y respuesta en la confirmación', async () => {
+  const { tools, post } = setup();
+  const parsed = userSchemas.cambiar_rol.parse({
+    correo: 'ana@x.com',
+    rol: 'Scrum Master',
+    equipo_id: 'ninguno',
+  });
+  expect(parsed.equipo_id).toBe('ninguno');
+  const row = {
+    correo: parsed.correo,
+    rol: parsed.rol,
+    equipo_id: id,
+    reemplazar: false,
+  };
+  post.mockResolvedValueOnce({
+    errors: 0,
+    rows: [
+      {
+        row: 1,
+        action: 'cambiar_rol',
+        summary: 'Cambiar solo el rol',
+        errors: [],
+        warnings: [],
+        confirmationToken: 'token-0',
+        expiresAt: new Date(Date.now() + 600000).toISOString(),
+      },
+    ],
+  });
+  await tools.cambiar_rol(row);
+  const changed = await tools.cambiar_rol({
+    ...row,
+    reemplazar: true,
+    confirmar: true,
+  });
+  expect(changed.isError).toBe(true);
+  post.mockResolvedValueOnce({
+    row: 1,
+    correo: row.correo,
+    estado: 'aplicado',
+  });
+  await tools.cambiar_rol({ ...row, confirmar: true });
+  expect(post).toHaveBeenLastCalledWith('/v2/admin/users/role', {
+    ...row,
+    confirmationToken: 'token-0',
+  });
+});
+
+it('muestra la pregunta de reemplazo y no aplica sin una nueva vista previa', async () => {
+  const { tools, post } = setup();
+  const row = {
+    correo: 'ana@x.com',
+    rol: 'Arquitecto' as const,
+    equipo_id: id,
+  };
+  const question =
+    'Actualmente Luis es arquitecto de Beta. ¿Quieres cambiarlo por Ana?';
+  post.mockResolvedValueOnce({
+    errors: 1,
+    rows: [
+      {
+        row: 1,
+        action: 'cambiar_rol',
+        summary: 'Cambiar rol',
+        errors: [question],
+        warnings: [],
+      },
+    ],
+  });
+  expect((await tools.cambiar_rol(row)).content[0].text).toContain(question);
+  expect((await tools.cambiar_rol({ ...row, confirmar: true })).isError).toBe(
+    true,
+  );
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it('listar_usuarios indica el cargo en cada equipo y conserva el campo lidera', async () => {
+  const { get, tools } = setup();
+  const lidera = [{ id, nombre: 'Beta', cargo: 'Arquitecto' }];
+  get.mockResolvedValue([
+    {
+      nombre: 'Ana',
+      correo: 'ana@x.com',
+      rol: 'Arquitecto',
+      lidera,
+      equipos: [{ id: 'alfa', nombre: 'Alfa' }],
+    },
+  ]);
+  const result = await tools.listar_usuarios({});
+  expect(JSON.parse(result.content[0].text)).toMatchObject([
+    {
+      lidera,
+      equipos: [
+        { id: 'alfa', nombre: 'Alfa', cargo: 'Arquitecto (integrante)' },
+        { id, nombre: 'Beta', cargo: 'Arquitecto líder' },
+      ],
+    },
+  ]);
 });

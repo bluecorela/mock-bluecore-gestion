@@ -7,6 +7,8 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  HttpCode,
+  HttpStatus,
   Query,
   UseGuards,
 } from '@nestjs/common';
@@ -18,11 +20,9 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { CreateTeamDto } from './dto/create-team.dto';
+import { CreateTeamDto, TeamSummaryDto } from './dto/create-team.dto';
 import { AuthGuard } from '../auth/auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
-import { RolesGuard } from '../auth/roles.guard';
-import { Roles } from '../auth/roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import type { AuthenticatedUser } from '../auth/interfaces/auth-user.interface';
 import { SaveSprintEvaluationDto } from './dto/save-sprint-evaluation.dto';
@@ -35,24 +35,30 @@ export class TeamsController {
   constructor(private readonly teamsService: TeamsService) {}
 
   @Post()
+  @HttpCode(HttpStatus.CREATED)
   @UseGuards(AuthGuard, AdminGuard)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Crear un nuevo equipo' })
-  @ApiResponse({ status: 201, description: 'Equipo creado exitosamente' })
+  @ApiOperation({ summary: 'Crear un equipo con su proyecto principal' })
+  @ApiResponse({ status: 201, type: TeamSummaryDto })
   @ApiResponse({ status: 400, description: 'Datos inválidos' })
   @ApiResponse({
     status: 409,
-    description: 'Ya existe un equipo con ese nombre',
+    description: 'Nombre duplicado o reservado, o cliente inactivo',
   })
   async create(@Body() createTeamDto: CreateTeamDto) {
     try {
       return await this.teamsService.create(createTeamDto);
     } catch (error: unknown) {
-      if (
-        error instanceof Error &&
-        error.message === 'Ya existe un equipo con ese nombre'
-      ) {
-        throw new ConflictException(error.message);
+      if (typeof error === 'object' && error !== null && 'code' in error) {
+        if (error.code === '23505') {
+          throw new ConflictException('Ya existe un registro con ese código');
+        }
+        if ('message' in error && typeof error.message === 'string') {
+          if (error.code === 'PT409')
+            throw new ConflictException(error.message);
+          if (error.code === 'PT400')
+            throw new BadRequestException(error.message);
+        }
       }
       throw error;
     }
@@ -102,7 +108,7 @@ export class TeamsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     await this.teamsService.assertTeamAccess(teamId, user);
-    const data = await this.teamsService.getHomeDashboard(teamId);
+    const data = await this.teamsService.getHomeDashboard(teamId, user);
     if (!data) throw new NotFoundException('Equipo no encontrado');
     return data;
   }
@@ -122,7 +128,7 @@ export class TeamsController {
     @CurrentUser() user: AuthenticatedUser,
   ) {
     await this.teamsService.assertTeamAccess(teamId, user);
-    const context = await this.teamsService.getSprintBoardContext(teamId);
+    const context = await this.teamsService.getSprintBoardContext(teamId, user);
     if (!context) throw new NotFoundException('No existe el equipo');
     return context;
   }
@@ -161,8 +167,7 @@ export class TeamsController {
     @Param('sprintId') sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(teamId, user);
-    return this.teamsService.getMembersBySprint(teamId, sprintId);
+    return this.teamsService.getMembersBySprint(teamId, sprintId, user);
   }
 
   @Get(':teamId/sprints/:sprintId/metrics')
@@ -175,7 +180,9 @@ export class TeamsController {
     @Param('sprintId') sprintId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(teamId, user);
+    await this.teamsService.assertTeamAccess(teamId, user, {
+      leader: ['ARCHITECT', 'SCRUM_MASTER'],
+    });
     if (!teamId || !sprintId) {
       throw new BadRequestException('equipoId y sprintId son obligatorios');
     }
@@ -203,8 +210,6 @@ export class TeamsController {
   }
 
   @Post('sprint-evaluation')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin', 'Arquitecto')
   @ApiOperation({ summary: 'Guardar evaluación de sprint para un integrante' })
   @ApiResponse({
     status: 201,
@@ -214,7 +219,10 @@ export class TeamsController {
     @Body() body: SaveSprintEvaluationDto,
     @CurrentUser() user: AuthenticatedUser,
   ) {
-    await this.teamsService.assertTeamAccess(body.teamId, user);
+    await this.teamsService.assertTeamAccess(body.teamId, user, {
+      leader: ['ARCHITECT'],
+      requireActive: true,
+    });
     return this.teamsService.saveEvaluation({
       ...body,
       evaluatorEmail: user.email,

@@ -30,7 +30,7 @@ export class RotationHistoryController {
     description: 'No existen registros de historial',
   })
   async findAll(@CurrentUser() user: AuthenticatedUser) {
-    const data = await this.rotationHistoryService.findAll();
+    const data = await this.rotationHistoryService.findAll(user);
     const accessibleTeams = new Set(
       user.role === 'Admin'
         ? []

@@ -1,8 +1,13 @@
-export type AssignableRole =
-  | 'Arquitecto'
-  | 'Scrum Master'
-  | 'Ingeniero de Software'
-  | 'Ingeniero de QA';
+import type { LeadershipSelection } from '../auth/leadership.types';
+
+export const assignableRoles = [
+  'Arquitecto',
+  'Scrum Master',
+  'Ingeniero de Software',
+  'Ingeniero de QA',
+] as const;
+export type AssignableRole = (typeof assignableRoles)[number];
+export type UserAdminInput = CreateRow | RoleRow | MoveRow | DesignateRow;
 export type UserAdminOperation =
   | 'user_create'
   | 'user_role'
@@ -14,28 +19,34 @@ export interface CreateRow {
   rol: AssignableRole;
   equipo_id: string;
   designar_como_lider?: boolean;
+  reemplazar?: boolean;
 }
 export interface RoleRow {
   correo: string;
   rol: AssignableRole;
+  equipo_id?: string;
+  reemplazar?: boolean;
 }
 export interface MoveRow {
   correo: string;
   equipo_destino_id: string;
   equipo_origen_id?: string;
   designar_como_lider?: boolean;
+  reemplazar?: boolean;
 }
 export interface DesignateRow {
   equipo_origen_id?: string;
   correo: string;
   equipo_id: string;
   rol: 'Arquitecto' | 'Scrum Master';
+  reemplazar?: boolean;
 }
 export interface PlannedRow<T> {
   row: number;
   input: T;
   action: 'crear' | 'omitir' | 'cambiar_rol' | 'mover' | 'designar';
   noop: boolean;
+  resolvedDesignation?: LeadershipSelection;
   resolvedMove?: {
     employeeId: string;
     sourceTeamId: string | null;
@@ -66,10 +77,12 @@ export interface Person {
   name: string;
   email: string;
   role: string | null;
+  roleForChange?: string | null;
   teamIds: string[];
   onVacationOrCovering: boolean;
   authOnly: boolean;
   activeRoleCodes: string[];
+  activeStoriesByTeam?: Map<string, string[]>;
   inactive?: boolean;
 }
 
@@ -88,12 +101,12 @@ export interface RowResult {
     | 'creada, correo no enviado'
     | 'creada, designación fallida'
     | 'omitida'
-    | 'aplicado, cargo de origen sin cerrar'
+    | 'cargo de origen cerrado, movimiento fallido'
     | 'aplicado, designación fallida'
     | 'aplicado'
     | 'falló';
   detalle?: string;
-  pendientes?: ('reenviar_correo' | 'designar_lider' | 'quitar_sm_origen')[];
+  pendientes?: ('reenviar_correo' | 'designar_lider')[];
 }
 export interface UserResult {
   nombre: string;
