@@ -23,6 +23,14 @@ export const sprintErrorCodes = {
     status: 409,
     message: 'La iniciativa ya está completada',
   },
+  INITIATIVE_NAME_TAKEN: {
+    status: 409,
+    message: 'Ya existe una iniciativa activa con ese nombre',
+  },
+  INITIATIVE_CHANGED: {
+    status: 409,
+    message: 'La iniciativa cambió. Recarga e inténtalo de nuevo.',
+  },
   SPRINT_COMPLETED: {
     status: 400,
     message: 'No se puede modificar un sprint completado',

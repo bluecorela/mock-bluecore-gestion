@@ -44,6 +44,34 @@ describe('SprintItemsService', () => {
     ).rejects.toThrow('No se puede modificar un sprint completado');
   });
 
+  it.each([
+    ['completed', '2026-09-06T03:59:59Z', '2026-09-05'],
+    ['cancelled', null, '2026-09-12'],
+    ['in_progress', null, undefined],
+    ['planned', null, undefined],
+  ])(
+    'lista iniciativas de un sprint %s con la fecha correspondiente',
+    async (status, closedAt, referenceDate) => {
+      sprintsRepository.findById.mockResolvedValue({
+        id: 'sprint-id',
+        status,
+        closedAt,
+        endDate: '2026-09-12',
+      });
+      const initiatives = [{ id: 'initiative-id' }];
+      itemsRepository.findAll.mockResolvedValue(initiatives);
+
+      await expect(
+        service.findAll('team-id', 'sprint-id', 'initiatives'),
+      ).resolves.toEqual(initiatives);
+      expect(itemsRepository.findAll).toHaveBeenCalledWith(
+        'sprint_initiatives',
+        'sprint-id',
+        referenceDate,
+      );
+    },
+  );
+
   it('rechaza cambiar el código de una HU sin escribir en el repositorio', async () => {
     itemsRepository.findAll.mockResolvedValue([
       { id: 'item-id', code: ' hu-1 ', status: 'pending' },

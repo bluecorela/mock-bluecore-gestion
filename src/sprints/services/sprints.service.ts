@@ -18,6 +18,7 @@ import { SprintsRepository } from '../repositories/sprints.repository';
 import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import type { Sprint, SprintStatus } from '../interfaces/sprint.interface';
 import { NO_SPRINT_DISPLAY_NUMBER_AVAILABLE } from '../sprint-number';
+import { initiativeReferenceDate } from '../mappers/initiative-status.mapper';
 
 @Injectable()
 export class SprintsService {
@@ -510,6 +511,19 @@ export class SprintsService {
     sprintId: string,
     { includeCoverageDetails = false } = {},
   ) {
+    const { dashboard } = await this.buildDashboard(
+      teamId,
+      sprintId,
+      includeCoverageDetails,
+    );
+    return dashboard;
+  }
+
+  private async buildDashboard(
+    teamId: string,
+    sprintId: string,
+    includeCoverageDetails: boolean,
+  ) {
     const dashboard = await this.repository.findDashboard(teamId, sprintId);
     if (!dashboard) throw sprintErrorException('SPRINT_NOT_FOUND');
     const [initiatives, stories, sprint, transfers, incomingTransfers] =
@@ -624,7 +638,7 @@ export class SprintsService {
       },
       scopePoints,
     );
-    return {
+    const result = {
       ...dashboard,
       assignableEmployees,
       coverageWarnings,
@@ -649,6 +663,7 @@ export class SprintsService {
       performanceScore,
       performanceRating: this.performanceRating(performanceScore),
     };
+    return { dashboard: result, sprint };
   }
 
   async fullDashboard(
@@ -656,13 +671,17 @@ export class SprintsService {
     sprintId: string,
     includeCoverageDetails: boolean,
   ) {
-    const [dashboard, initiatives, stories, bugs, risks] = await Promise.all([
-      this.dashboard(teamId, sprintId, { includeCoverageDetails }),
-      this.itemsRepository.findAll('sprint_initiatives', sprintId),
+    const [{ dashboard, sprint }, stories, bugs, risks] = await Promise.all([
+      this.buildDashboard(teamId, sprintId, includeCoverageDetails),
       this.itemsRepository.findAll('sprint_user_stories', sprintId),
       this.itemsRepository.findAll('sprint_bugs', sprintId),
       this.itemsRepository.findAll('sprint_risks', sprintId),
     ]);
+    const initiatives = await this.itemsRepository.findAll(
+      'sprint_initiatives',
+      sprintId,
+      initiativeReferenceDate(sprint),
+    );
     return {
       ...dashboard,
       details: { initiatives, stories, bugs, risks },

@@ -17,6 +17,7 @@ import {
 } from '../dto/sprint-items.dto';
 import { SprintItemsRepository } from '../repositories/sprint-items.repository';
 import { SprintsRepository } from '../repositories/sprints.repository';
+import { initiativeReferenceDate } from '../mappers/initiative-status.mapper';
 
 const tables = {
   initiatives: 'sprint_initiatives',
@@ -34,7 +35,14 @@ export class SprintItemsService {
   ) {}
 
   async findAll(teamId: string, sprintId: string, kind: ItemKind) {
-    await this.requireSprint(teamId, sprintId);
+    const sprint = await this.requireSprint(teamId, sprintId);
+    if (kind === 'initiatives') {
+      return this.repository.findAll(
+        tables.initiatives,
+        sprintId,
+        initiativeReferenceDate(sprint),
+      );
+    }
     return this.repository.findAll(tables[kind], sprintId);
   }
 

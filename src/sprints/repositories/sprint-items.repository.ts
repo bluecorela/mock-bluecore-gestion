@@ -34,8 +34,11 @@ function mapResponsibleItem(
   table: SprintItemTable,
   row: unknown,
   includeStory = false,
+  initiativeDate?: string,
 ) {
-  const mapped = includeStory ? mapSprintBug(row) : mapSprintItem(row);
+  const mapped = includeStory
+    ? mapSprintBug(row)
+    : mapSprintItem(row, initiativeDate);
   if (table === 'sprint_user_stories') {
     const assignee = mapped.assignee as
       | { full_name: string }
@@ -74,7 +77,11 @@ export class SprintItemsRepository {
     return String(data);
   }
 
-  async findAll(table: SprintItemTable, sprintId: string) {
+  async findAll(
+    table: SprintItemTable,
+    sprintId: string,
+    initiativeDate?: string,
+  ) {
     const { data, error } = await this.supabaseClient
       .getV2Client()
       .from(table)
@@ -83,7 +90,7 @@ export class SprintItemsRepository {
       .order('created_at');
     if (error) this.fail(table, error);
     return (data ?? []).map((row) =>
-      mapResponsibleItem(table, row, table === 'sprint_bugs'),
+      mapResponsibleItem(table, row, table === 'sprint_bugs', initiativeDate),
     );
   }
 

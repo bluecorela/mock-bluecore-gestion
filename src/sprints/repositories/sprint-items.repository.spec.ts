@@ -360,3 +360,35 @@ describe('Nombres de responsables', () => {
     },
   );
 });
+
+it('calcula el estado de la copia con la fecha de referencia de su sprint', async () => {
+  const query = {
+    select: jest.fn().mockReturnThis(),
+    eq: jest.fn().mockReturnThis(),
+    order: jest.fn().mockResolvedValue({
+      data: [
+        {
+          status: 'planned',
+          start_date: '2026-09-01',
+          planned_end_date: '2026-09-12',
+          progress_percentage: 40,
+        },
+      ],
+      error: null,
+    }),
+  };
+  const module = await Test.createTestingModule({
+    providers: [
+      SprintItemsRepository,
+      {
+        provide: SupabaseClient,
+        useValue: { getV2Client: () => ({ from: () => query }) },
+      },
+    ],
+  }).compile();
+  const repository = module.get(SprintItemsRepository);
+
+  await expect(
+    repository.findAll('sprint_initiatives', 'sprint-id', '2026-09-05'),
+  ).resolves.toEqual([expect.objectContaining({ status: 'in_progress' })]);
+});

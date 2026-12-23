@@ -475,6 +475,40 @@ describe('SprintsService initialContext', () => {
     );
   });
 
+  it.each([
+    ['completed', '2026-09-06T03:59:59Z', '2026-09-05'],
+    ['cancelled', null, '2026-09-30'],
+    ['in_progress', null, undefined],
+  ] as const)(
+    'consulta las copias con la fecha correspondiente en fullDashboard para %s',
+    async (status, closedAt, referenceDate) => {
+      const selected = { ...sprint('sprint-id', 1, status), closedAt };
+      repository.findById.mockResolvedValue(selected);
+      repository.findDashboard.mockResolvedValue({
+        sprint: selected,
+        stories: {},
+      });
+      itemsRepository.countBySprint.mockResolvedValue(1);
+      const initiatives = [{ id: 'initiative-id', status: 'in_progress' }];
+      itemsRepository.findAll.mockImplementation(async (table: string) =>
+        table === 'sprint_initiatives' ? initiatives : [],
+      );
+
+      const dashboard = await service.fullDashboard(
+        'team-id',
+        'sprint-id',
+        false,
+      );
+
+      expect(dashboard.details.initiatives).toEqual(initiatives);
+      expect(itemsRepository.findAll).toHaveBeenCalledWith(
+        'sprint_initiatives',
+        'sprint-id',
+        referenceDate,
+      );
+    },
+  );
+
   it('prioritizes an active sprint over a completed sprint covering today', async () => {
     repository.nextDisplayNumber.mockResolvedValue(43);
     const sprints = [

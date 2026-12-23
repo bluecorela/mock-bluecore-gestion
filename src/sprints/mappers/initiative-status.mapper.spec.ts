@@ -1,6 +1,17 @@
 import { calculateInitiativeStatus } from './initiative-status.mapper';
 
 describe('calculateInitiativeStatus', () => {
+  it('calcula el avance esperado en la fecha de referencia', () => {
+    expect(
+      calculateInitiativeStatus(
+        '2026-09-01',
+        '2026-09-12',
+        40,
+        'planned',
+        '2026-09-05',
+      ),
+    ).toBe('in_progress');
+  });
   beforeEach(() => {
     jest.useFakeTimers().setSystemTime(new Date('2026-09-14T12:00:00Z'));
   });
